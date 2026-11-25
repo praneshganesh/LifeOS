@@ -20,6 +20,12 @@ import {
   tokenOk,
 } from './guard.mjs';
 import { repairHeardBrand } from './brands.mjs';
+import {
+  MAX_TRANSCRIBE_BODY_BYTES,
+  parseAudioSegments,
+  synthesizeSpeech,
+  transcribeSegments,
+} from './voice.mjs';
 import { ensureClassActions, classTitleFromUtterance, looksLikeClassAttendance, looksLikeClassEnrollment } from './classes.mjs';
 import { ensureReminderActions } from './reminders.mjs';
 import { ensureHabitCreateActions } from './habits.mjs';
@@ -57,6 +63,12 @@ const limiter = createLimiter({
   rpm: Number(process.env.CHAT_API_RPM || 30),
   daily: Number(process.env.CHAT_API_DAILY_MAX || 200),
 });
+/** Talk voice calls (transcribe + speak) ride alongside chat turns, so they get their own window. */
+const voiceLimiter = createLimiter({
+  rpm: Number(process.env.CHAT_API_VOICE_RPM || 60),
+  daily: Number(process.env.CHAT_API_VOICE_DAILY_MAX || 500),
+});
+const VOICE_PATHS = new Set(['/transcribe', '/speak']);
 
 let sessionSpendUsd = 0;
 let sessionCalls = 0;
@@ -87,6 +99,7 @@ loadDotEnv();
 const SYSTEM = `Saavi home-inventory + spend assistant for voice/chat. Reply in 1 short real English sentence (never the word "none", never an em dash).
 
 ASR often mangles brand and store names. When the real manufacturer or retailer is clear from context, store the correct common spelling and reply with that. If it is not a clear match, keep what they said; never invent a brand or merchant.
+Talk text is speech-to-text and can garble names (e.g. "Etisalat" heard as "80", "a slut", "it is a lot"). If a word or number in an otherwise sensible sentence sounds like a name in the user's Subscriptions, reminders, Things, expenses or Household, read it as that name and reply with the correct spelling. Never repeat an obvious mishearing back to the user.
 On add_item always set "brand" when the spoken name starts with a manufacturer (e.g. "Philips lamp" → brand Philips, name can stay "Philips lamp" or "lamp"). "from Carrefour" is purchasedFrom, not brand. If no manufacturer is clear, omit brand or use "".
 
 Defaults: coffee/espresso → Kitchen / Appliances. Laptops/phones/headphones → room Personal (never Personal Documents; that is for passports/IDs only). Rooms: Kitchen, Living Room, Bedroom, Utility, Vehicles, Personal, Family, Personal Documents.
@@ -1182,7 +1195,10 @@ const server = createServer(async (req, res) => {
     return;
   }
 
-  if (req.method !== 'POST' || (path !== '/chat' && path !== '/identify')) {
+  if (
+    req.method !== 'POST' ||
+    (path !== '/chat' && path !== '/identify' && !VOICE_PATHS.has(path))
+  ) {
     json(req, res, 404, { error: 'Not found' });
     return;
   }
@@ -1195,7 +1211,7 @@ const server = createServer(async (req, res) => {
     return;
   }
 
-  const limited = limiter.check(clientIp(req));
+  const limited = (VOICE_PATHS.has(path) ? voiceLimiter : limiter).check(clientIp(req));
   if (!limited.ok) {
     res.setHeader('Retry-After', String(limited.retryAfterSec));
     json(req, res, 429, {
@@ -1228,6 +1244,57 @@ const server = createServer(async (req, res) => {
     json(req, res, 500, {
       error: 'OPENAI_API_KEY is not set on the chat API server',
     });
+    return;
+  }
+
+  // ── Talk voice: accurate transcription + neural TTS ─────────────────────
+  // Auth + rate limit above. Not counted as AI turns: the chat turn that
+  // follows is the metered unit, and these cost fractions of a cent.
+  if (path === '/transcribe') {
+    let body;
+    try {
+      body = await readBody(req, MAX_TRANSCRIBE_BODY_BYTES);
+    } catch (err) {
+      json(req, res, err?.code === 'PAYLOAD' ? 413 : 400, {
+        error: err?.code === 'PAYLOAD' ? 'Recording too long.' : 'Invalid JSON body',
+      });
+      return;
+    }
+    const segments = parseAudioSegments(body);
+    if (!segments.length) {
+      json(req, res, 400, { error: 'audio required' });
+      return;
+    }
+    try {
+      const text = await transcribeSegments({ apiKey, segments, vocab: body.vocabulary });
+      json(req, res, 200, { text });
+    } catch (err) {
+      console.warn('[Voice] transcribe failed', err?.message || err);
+      json(req, res, 502, { error: 'Transcription failed' });
+    }
+    return;
+  }
+
+  if (path === '/speak') {
+    let body;
+    try {
+      body = await readBody(req);
+    } catch {
+      json(req, res, 400, { error: 'Invalid JSON body' });
+      return;
+    }
+    const text = typeof body.text === 'string' ? body.text : '';
+    if (!text.trim()) {
+      json(req, res, 400, { error: 'text required' });
+      return;
+    }
+    try {
+      const audio = await synthesizeSpeech({ apiKey, text });
+      json(req, res, 200, audio);
+    } catch (err) {
+      console.warn('[Voice] speak failed', err?.message || err);
+      json(req, res, 502, { error: 'Speech failed' });
+    }
     return;
   }
 

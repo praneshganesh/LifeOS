@@ -25,7 +25,15 @@ import {
   ExpoSpeechRecognitionModule,
   useSpeechRecognitionEvent,
 } from 'expo-speech-recognition';
-import * as Speech from 'expo-speech';
+import {
+  TALK_RECORDING_OPTIONS,
+  cancelPendingTalkSpeech,
+  discardTalkAudio,
+  prepareTalkVoice,
+  speakTalkReply,
+  transcribeTalkAudio,
+} from '@/lib/voice/talkVoice';
+import { TALK_REGIONAL_HINTS, buildTalkVocabulary } from '@/lib/voice/talkVoiceCore';
 import { Camera, MessageCircle, Mic, Volume2, VolumeX, X } from 'lucide-react-native';
 import { Text } from '@/components/ui/Text';
 import { useInventory } from '@/lib/InventoryContext';
@@ -365,12 +373,25 @@ export function TalkOrb() {
   }, []);
 
   const stopSpeech = useCallback(() => {
-    try {
-      Speech.stop();
-    } catch {
-      /* ignore */
-    }
+    cancelPendingTalkSpeech();
   }, []);
+
+  /** Names the user actually says: bills, reminders, people, classes, things. */
+  const talkVocabulary = useMemo(
+    () =>
+      buildTalkVocabulary([
+        subscriptionSummary.flatMap((s) => [s.title, s.provider]),
+        lastDone.map((i) => i.label),
+        householdPeople.map((p) => p.name),
+        classPackSummary.map((p) => p.title),
+        habitSummary.map((h) => h.title),
+        expenseSummary.flatMap((e) => [e.merchant, e.title]),
+        inventory.flatMap((i) => [i.brand, i.name, i.purchasedFrom, i.room]),
+      ]),
+    [subscriptionSummary, lastDone, householdPeople, classPackSummary, habitSummary, expenseSummary, inventory]
+  );
+  const talkVocabularyRef = useRef(talkVocabulary);
+  talkVocabularyRef.current = talkVocabulary;
 
   const goToTalkFocus = useCallback(
     (focus: TalkFocus) => {
@@ -407,6 +428,57 @@ export function TalkOrb() {
   );
   const startListenRef = useRef<() => Promise<void>>(async () => undefined);
   const continueListenRef = useRef<() => Promise<void>>(async () => undefined);
+  /**
+   * Audio recorded alongside Apple's live recognizer for this turn (a turn can
+   * span mic restarts). Re-transcribed server-side on commit for accurate names.
+   */
+  const turnAudioRef = useRef<{ uris: string[]; open: Set<string>; waiters: Array<() => void> }>({
+    uris: [],
+    open: new Set(),
+    waiters: [],
+  });
+
+  const resetTurnAudio = useCallback(() => {
+    const prev = turnAudioRef.current;
+    turnAudioRef.current = { uris: [], open: new Set(), waiters: [] };
+    prev.waiters.forEach((w) => w());
+    return prev.uris;
+  }, []);
+
+  /** Wait (briefly) for open recordings to be finalized after stop(). */
+  const waitForTurnAudio = useCallback((timeoutMs: number) => {
+    const audio = turnAudioRef.current;
+    if (!audio.open.size) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, timeoutMs);
+      audio.waiters.push(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }, []);
+
+  const recognitionOptions = useCallback(
+    () => ({
+      lang: 'en-US',
+      interimResults: true,
+      // Keep listening through mid-sentence pauses (long reminders / Talk).
+      continuous: true,
+      requiresOnDeviceRecognition: false,
+      addsPunctuation: false,
+      iosTaskHint: 'dictation' as const,
+      androidIntentOptions: {
+        // Default OS silence cutoffs are ~1–3s and chop slow speech.
+        EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: 8000,
+        EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS: 4000,
+      },
+      // User's own names first, then the UAE names a US model never expects.
+      contextualStrings: buildTalkVocabulary([talkVocabularyRef.current, TALK_REGIONAL_HINTS], 100),
+      // Same audio goes to server transcription; Apple text is live preview + fallback.
+      recordingOptions: TALK_RECORDING_OPTIONS,
+    }),
+    []
+  );
 
   const stopRecognition = useCallback(() => {
     try {
@@ -485,26 +557,21 @@ export function TalkOrb() {
         return;
       }
       stopSpeech();
-      // Web (and some native paths) never fire Speech onDone/onError, always
-      // schedule a fallback so Talk keeps listening without another mic tap.
+      // Web (and some native paths) never fire onDone, always schedule a
+      // fallback so Talk keeps listening without another mic tap.
       const wordCount = spoken.trim().split(/\s+/).filter(Boolean).length;
       const estimateMs = Math.min(
-        14000,
-        Math.max(resumeMs + 600, Math.round(wordCount * 340) + 700)
+        20000,
+        Math.max(resumeMs + 600, Math.round(wordCount * 450) + 1500)
       );
-      resumeTimerRef.current = setTimeout(resume, estimateMs);
-      try {
-        Speech.speak(spoken.trim(), {
-          language: 'en-US',
-          rate: 1.0,
-          pitch: 1.0,
-          onDone: resume,
-          onStopped: resume,
-          onError: resume,
-        });
-      } catch {
-        resume();
-      }
+      // Neural voice fetches audio first: allow for that, then re-arm from
+      // the moment playback actually starts so we never cut a reply short.
+      resumeTimerRef.current = setTimeout(resume, estimateMs + 6000);
+      speakTalkReply(spoken.trim(), resume, () => {
+        if (resumed) return;
+        clearResumeTimer();
+        resumeTimerRef.current = setTimeout(resume, estimateMs);
+      });
     },
     [clearResumeTimer, stopSpeech]
   );
@@ -538,7 +605,7 @@ export function TalkOrb() {
 
   const processUtterance = useCallback(
     async (utterance: string) => {
-      const text = utterance.trim();
+      let text = utterance.trim();
       if (!text) {
         failListen('Didn’t catch that. Still listening…');
         return;
@@ -553,6 +620,22 @@ export function TalkOrb() {
       // Drop the previous answer. Leaving it up makes the next sentence look answered.
       setReply('');
       setPhase('thinking');
+
+      // Apple's en-US recognizer garbles names ("Etisalat" → "80"). Re-transcribe
+      // the recorded turn with the user's vocabulary; Apple text is the fallback.
+      if (turnAudioRef.current.uris.length && !isCloseTalkIntent(text)) {
+        await waitForTurnAudio(900);
+        const uris = resetTurnAudio();
+        const refined = await transcribeTalkAudio(uris, talkVocabularyRef.current, 4500);
+        if (!openRef.current || !sessionActiveRef.current) return;
+        if (refined) {
+          if (refined !== text) console.log('[Talk] refined transcript', { apple: text, refined });
+          text = refined;
+          setHeard(text);
+        }
+      } else {
+        discardTalkAudio(resetTurnAudio());
+      }
 
       const newestId = inventoryRef.current[0]?.id ?? null;
 
@@ -877,6 +960,8 @@ export function TalkOrb() {
       stopRecognition,
       clearResumeTimer,
       clearCommitTimer,
+      waitForTurnAudio,
+      resetTurnAudio,
       afterReply,
       closeTalk,
       goToItem,
@@ -902,6 +987,7 @@ export function TalkOrb() {
     clearCommitTimer();
     finalPartsRef.current = [];
     transcriptRef.current = '';
+    discardTalkAudio(resetTurnAudio());
     setHeard('');
     setError('');
     stopSpeech();
@@ -928,32 +1014,11 @@ export function TalkOrb() {
         return;
       }
       setPhase('listening');
-      // Bias ASR from the user's own data only, not a fixed brand/store list
-      const fromInventory = inventoryRef.current
-        .flatMap((i) => [i.brand, i.name, i.room, i.purchasedFrom])
-        .filter((s): s is string => Boolean(s && s !== 'Unknown' && s !== '—'));
-      const fromExpenses = expensesRef.current
-        .flatMap((e) => [e.merchant, e.title])
-        .filter((s): s is string => Boolean(s && s !== 'Unknown' && s !== '—'));
-      ExpoSpeechRecognitionModule.start({
-        lang: 'en-US',
-        interimResults: true,
-        // Keep listening through mid-sentence pauses (long reminders / Talk).
-        continuous: true,
-        requiresOnDeviceRecognition: false,
-        addsPunctuation: false,
-        iosTaskHint: 'dictation',
-        androidIntentOptions: {
-          // Default OS silence cutoffs are ~1–3s and chop slow speech.
-          EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: 8000,
-          EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS: 4000,
-        },
-        contextualStrings: [...new Set([...fromInventory, ...fromExpenses])].slice(0, 40),
-      });
+      ExpoSpeechRecognitionModule.start(recognitionOptions());
     } catch {
       failListen('Couldn’t start listening. Retrying…');
     }
-  }, [clearCommitTimer, failListen, stopSpeech]);
+  }, [clearCommitTimer, failListen, stopSpeech, resetTurnAudio, recognitionOptions]);
   startListenRef.current = startListen;
 
   /** Restart the mic for the same turn, keeps transcript so slow speech can continue. */
@@ -965,30 +1030,31 @@ export function TalkOrb() {
       const available = ExpoSpeechRecognitionModule.isRecognitionAvailable();
       if (!available) return;
       setPhase('listening');
-      const fromInventory = inventoryRef.current
-        .flatMap((i) => [i.brand, i.name, i.room, i.purchasedFrom])
-        .filter((s): s is string => Boolean(s && s !== 'Unknown' && s !== '—'));
-      const fromExpenses = expensesRef.current
-        .flatMap((e) => [e.merchant, e.title])
-        .filter((s): s is string => Boolean(s && s !== 'Unknown' && s !== '—'));
-      ExpoSpeechRecognitionModule.start({
-        lang: 'en-US',
-        interimResults: true,
-        continuous: true,
-        requiresOnDeviceRecognition: false,
-        addsPunctuation: false,
-        iosTaskHint: 'dictation',
-        androidIntentOptions: {
-          EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: 8000,
-          EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS: 4000,
-        },
-        contextualStrings: [...new Set([...fromInventory, ...fromExpenses])].slice(0, 40),
-      });
+      ExpoSpeechRecognitionModule.start(recognitionOptions());
     } catch {
       /* scheduleCommit will still fire with what we have */
     }
-  }, []);
+  }, [recognitionOptions]);
   continueListenRef.current = continueListen;
+
+  useSpeechRecognitionEvent('audiostart', (event) => {
+    if (!event?.uri) return;
+    const audio = turnAudioRef.current;
+    audio.uris.push(event.uri);
+    audio.open.add(event.uri);
+  });
+
+  useSpeechRecognitionEvent('audioend', (event) => {
+    if (!event?.uri) return;
+    const audio = turnAudioRef.current;
+    // Late event from a turn we already reset: nothing to wait on.
+    if (!audio.open.delete(event.uri)) return;
+    if (audio.open.size === 0) {
+      const waiters = audio.waiters;
+      audio.waiters = [];
+      waiters.forEach((w) => w());
+    }
+  });
 
   useSpeechRecognitionEvent('result', (event) => {
     if (!openRef.current || !sessionActiveRef.current) return;
@@ -1056,6 +1122,7 @@ export function TalkOrb() {
   useEffect(() => {
     if (open) {
       sessionActiveRef.current = true;
+      prepareTalkVoice();
       void startListen();
     } else {
       sessionActiveRef.current = false;

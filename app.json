@@ -12,7 +12,9 @@
       "bundleIdentifier": "com.praneshganesh.lifeos",
       "usesAppleSignIn": true,
       "entitlements": {
-        "com.apple.developer.applesignin": ["Default"]
+        "com.apple.developer.applesignin": [
+          "Default"
+        ]
       },
       "infoPlist": {
         "NSSpeechRecognitionUsageDescription": "Saavi uses on-device speech recognition for Talk.",
@@ -95,7 +97,14 @@
           "faceIDPermission": "Saavi uses Face ID to unlock the app."
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Saavi needs the microphone so you can add things by talking.",
+          "enableBackgroundPlayback": false
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true
