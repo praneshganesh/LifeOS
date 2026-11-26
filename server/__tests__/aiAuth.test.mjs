@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { verifyJwtLocally, verifySupabaseUser } from '../aiAuth.mjs';
+import { rejectWithoutProxyToken, verifyJwtLocally, verifySupabaseUser } from '../aiAuth.mjs';
 
 const subtle = globalThis.crypto.subtle;
 const cfg = { url: 'https://proj.supabase.co', key: 'anon' };
@@ -119,5 +119,22 @@ describe('local JWT verification (JWKS)', () => {
     assert.equal(r.ok, false);
     assert.equal(r.reason, 'unknown kid');
     assert.equal(r.fallback, true);
+  });
+});
+
+describe('rejectWithoutProxyToken', () => {
+  const JWT = 'aaa.bbb.ccc';
+  it('lets a right token through', () => {
+    assert.equal(rejectWithoutProxyToken({ proxyOk: true, supabaseOn: true, accessToken: '' }), false);
+    assert.equal(rejectWithoutProxyToken({ proxyOk: true, supabaseOn: false, accessToken: '' }), false);
+  });
+  it('defers to Supabase verification when there is a JWT to verify', () => {
+    assert.equal(rejectWithoutProxyToken({ proxyOk: false, supabaseOn: true, accessToken: JWT }), false);
+  });
+  it('rejects a missing token when nothing will be verified', () => {
+    assert.equal(rejectWithoutProxyToken({ proxyOk: false, supabaseOn: true, accessToken: '' }), true);
+    assert.equal(rejectWithoutProxyToken({ proxyOk: false, supabaseOn: true, accessToken: 'not-a-jwt' }), true);
+    // Supabase off: a JWT is never verified, so it can't stand in for the token.
+    assert.equal(rejectWithoutProxyToken({ proxyOk: false, supabaseOn: false, accessToken: JWT }), true);
   });
 });

@@ -47,6 +47,22 @@ export function resolveChatAuth(req, { proxyToken = '' } = {}) {
   return { accessToken, givenProxy, proxyToken };
 }
 
+/**
+ * Should a request without the right shared proxy token be turned away now?
+ *
+ * The proxy token is an EXPO_PUBLIC_ value, so it ships inside every app
+ * bundle and is not a secret. When Supabase is on and the request carries a
+ * JWT, the caller must still pass Supabase verification (the route rejects an
+ * invalid one with 401), and that is the real check. So a missing or wrong
+ * token is only fatal for requests that won't be JWT-verified. This also lets
+ * builds whose bundle lacks the token (local EAS builds can't read EAS
+ * "Secret" variables) work for signed-in users.
+ */
+export function rejectWithoutProxyToken({ proxyOk, supabaseOn, accessToken }) {
+  if (proxyOk) return false;
+  return !(supabaseOn && looksLikeJwt(accessToken));
+}
+
 // ── Local JWT verification (JWKS) ─────────────────────────────────────────
 // Supabase projects on asymmetric signing keys (ES256 / RS256) publish a JWKS
 // at /auth/v1/.well-known/jwks.json. Verifying locally saves one Auth round

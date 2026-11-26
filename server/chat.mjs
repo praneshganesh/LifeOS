@@ -30,6 +30,7 @@ import { ensureClassActions, classTitleFromUtterance, looksLikeClassAttendance, 
 import { ensureReminderActions } from './reminders.mjs';
 import { ensureHabitCreateActions } from './habits.mjs';
 import {
+  rejectWithoutProxyToken,
   resolveChatAuth,
   rpcConsumeAiTurn,
   supabaseConfigured,
@@ -1207,7 +1208,14 @@ const server = createServer(async (req, res) => {
   const sb = supabaseConfigured();
   const auth = resolveChatAuth(req, { proxyToken: API_TOKEN });
   // Shared proxy token (optional): X-Saavi-Proxy-Token, or legacy Authorization when not a JWT.
-  if (API_TOKEN && !tokenOk(API_TOKEN, auth.givenProxy)) {
+  // A request with a Supabase JWT is verified below instead, so it may omit the token.
+  if (
+    rejectWithoutProxyToken({
+      proxyOk: !API_TOKEN || tokenOk(API_TOKEN, auth.givenProxy),
+      supabaseOn: Boolean(sb),
+      accessToken: auth.accessToken,
+    })
+  ) {
     json(req, res, 401, { error: 'Unauthorized' });
     return;
   }
