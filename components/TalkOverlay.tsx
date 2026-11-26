@@ -183,33 +183,18 @@ function ListeningAura({
   );
 }
 
-function ThinkingDot({ t, offset }: { t: SharedValue<number>; offset: number }) {
-  const style = useAnimatedStyle(() => {
-    // Each dot rises and brightens for part of the cycle, one after another.
-    const phase = (t.value + 1 - offset) % 1;
-    const lift = phase < 0.4 ? Math.sin((phase / 0.4) * Math.PI) : 0;
-    return {
-      transform: [{ translateY: -7 * lift }, { scale: 1 + 0.25 * lift }],
-      opacity: 0.55 + 0.45 * lift,
-    };
-  });
-  return <Animated.View style={[styles.dot, style]} />;
-}
-
-/** Three soft dots that bounce in turn: "working on it", not a loading spinner. */
-function ThinkingDots() {
+/** A soft light that swells inside the orb while it works: busy, but calm (no spinner, no dots). */
+function BusyGlow() {
   const t = useSharedValue(0);
   useEffect(() => {
-    t.value = withRepeat(withTiming(1, { duration: 1100, easing: Easing.linear }), -1, false);
+    t.value = withRepeat(withTiming(1, { duration: 900, easing: Easing.inOut(Easing.ease) }), -1, true);
     return () => cancelAnimation(t);
   }, [t]);
-  return (
-    <View style={styles.dotsRow}>
-      <ThinkingDot t={t} offset={0} />
-      <ThinkingDot t={t} offset={0.18} />
-      <ThinkingDot t={t} offset={0.36} />
-    </View>
-  );
+  const style = useAnimatedStyle(() => ({
+    opacity: 0.08 + t.value * 0.3,
+    transform: [{ scale: 0.55 + t.value * 0.35 }],
+  }));
+  return <Animated.View pointerEvents="none" style={[styles.busyGlow, style]} />;
 }
 
 /** Soft glow behind the orb that swells with the voice (yours, or Saavi's). */
@@ -225,7 +210,7 @@ function VoiceHalo({ level }: { level: SharedValue<number> }) {
  * Soft listening orb. Color comes from the theme gradient, and the disc turns.
  * `level` (0..1) is the live loudness of whoever is talking: the orb swells
  * with it, so it visibly hears you and visibly speaks. While working it swirls
- * faster and shows bouncing dots instead of a spinner.
+ * faster with a soft inner light instead of a spinner.
  */
 function AnimatedListeningOrb({
   busy,
@@ -300,7 +285,7 @@ function AnimatedListeningOrb({
         pointerEvents="none"
       />
       <View style={styles.orbFace} pointerEvents="none">
-        {busy ? <ThinkingDots /> : live ? null : <Mic size={30} color="#FFFFFF" strokeWidth={2} />}
+        {busy ? <BusyGlow /> : live ? null : <Mic size={30} color="#FFFFFF" strokeWidth={2} />}
       </View>
     </Animated.View>
   );
@@ -2114,15 +2099,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  dotsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 9,
-  },
-  dot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
+  busyGlow: {
+    width: 120,
+    height: 120,
+    borderRadius: 60,
     backgroundColor: '#FFFFFF',
   },
   voiceHalo: {

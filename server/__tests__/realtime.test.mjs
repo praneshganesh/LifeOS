@@ -996,6 +996,49 @@ describe('attachSideband', () => {
     assert.equal(activeSidebandCount(), before, 'registry entry removed');
   });
 
+  it('skips the hang-up when OpenAI closed the call normally, but not after a drop', async () => {
+    const normal = harness({ callId: 'rtc_normal_close' });
+    normal.ws.open();
+    normal.ws.closed = true;
+    normal.ws.readyState = 3;
+    normal.ws.emit('close', 1000);
+    await settle();
+    assert.deepEqual(normal.hungUp, []);
+    assert.equal(normal.ended.length, 1);
+
+    const dropped = harness({ callId: 'rtc_dropped' });
+    dropped.ws.open();
+    dropped.ws.closed = true;
+    dropped.ws.readyState = 3;
+    dropped.ws.emit('close', 1006);
+    await settle();
+    assert.deepEqual(dropped.hungUp, ['rtc_dropped']);
+  });
+
+  it('logs what was heard, said and called, with token counts', () => {
+    const h = harness({ callId: 'rtc_logs_12345678' });
+    h.ws.open();
+    h.ws.receive({ type: 'conversation.item.input_audio_transcription.completed', transcript: "What's overdue?" });
+    h.ws.receive({
+      type: 'response.done',
+      response: {
+        status: 'completed',
+        output: [
+          { type: 'message', content: [{ type: 'output_audio', transcript: 'Let me check.' }] },
+          { type: 'function_call', name: 'saavi', call_id: 'c1', arguments: '{"request":"What is overdue?"}' },
+        ],
+        usage: USAGE_8426,
+      },
+    });
+    const heard = h.logs.find((l) => l.includes('[Realtime] heard'));
+    const resp = h.logs.find((l) => l.includes('[Realtime] response'));
+    assert.match(heard, /What's overdue\?/);
+    assert.match(resp, /"said":"Let me check\."/);
+    assert.match(resp, /saavi\(\{\\"request\\":\\"What is overdue\?\\"\}\)/);
+    assert.match(resp, /"inAudio":500/);
+    h.ws.close();
+  });
+
   describe('server shutdown (endAllSidebands)', () => {
     it('flushes usage and hangs up every live call at once, even after a goodbye', async () => {
       const a = harness({ callId: 'rtc_term_a' });

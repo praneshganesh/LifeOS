@@ -47,7 +47,7 @@ const MAX_SIDEBAND_RETRIES = 2;
 const SIDEBAND_HANDSHAKE_MS = 5_000;
 /** After a goodbye, wait this long before ending the call, so the phone can play it and hang up itself. */
 const HANGUP_AFTER_GOODBYE_MS = 10_000;
-const HANGUP_TIMEOUT_MS = 5_000;
+const HANGUP_TIMEOUT_MS = 15_000;
 /** Below this the call would be cut off almost immediately, so don't start it. */
 const MIN_REMAINING_MICROS = 2_000;
 const MAX_SDP_LENGTH = 20_000;
@@ -424,6 +424,8 @@ export function attachSideband({
   let opened = false;
   let retries = 0;
   let ended = false;
+  /** OpenAI closed the sideband normally (code 1000) on its own: the call is over. */
+  let callEndedRemotely = false;
   let ws = null;
   let flushChain = Promise.resolve();
   let tickTimer = null;
@@ -552,8 +554,12 @@ export function attachSideband({
     // Without this socket the call can't be metered or capped, so it must not
     // go on: end it on OpenAI's side. After a goodbye, give the phone time to
     // play it and hang up on its own first.
+    // When OpenAI itself closed the socket normally, the call is already over:
+    // a hang-up then just hangs until it times out, so skip it.
     let hangingUp = null;
-    if (goodbyeSent && !immediate) timers.setTimeout(endCall, HANGUP_AFTER_GOODBYE_MS);
+    if (callEndedRemotely && !immediate) {
+      /* nothing to end */
+    } else if (goodbyeSent && !immediate) timers.setTimeout(endCall, HANGUP_AFTER_GOODBYE_MS);
     else hangingUp = endCall();
     meterFallback();
     await flush();
@@ -576,6 +582,43 @@ export function attachSideband({
     }
   };
 
+  const shortId = String(callId).slice(-8);
+  const clip = (v) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
+
+  /** One line per response: what was said, which tool was called, and where the cost went. */
+  const logResponse = (response, micros) => {
+    const out = Array.isArray(response?.output) ? response.output : [];
+    const said = out
+      .flatMap((item) => (Array.isArray(item?.content) ? item.content : []))
+      .map((c) => c?.transcript || c?.text || '')
+      .filter(Boolean)
+      .join(' ');
+    const tools = out
+      .filter((item) => item?.type === 'function_call')
+      .map((item) => `${item.name}(${clip(item.arguments)})`);
+    const u = response?.usage || {};
+    const inp = u.input_token_details || {};
+    const outp = u.output_token_details || {};
+    const cached = inp.cached_tokens_details || {};
+    log(
+      `[Realtime] response ${JSON.stringify({
+        callId: shortId,
+        status: response?.status,
+        said: clip(said) || undefined,
+        tools: tools.length ? tools : undefined,
+        tokens: {
+          inText: inp.text_tokens,
+          inAudio: inp.audio_tokens,
+          cachedText: cached.text_tokens,
+          cachedAudio: cached.audio_tokens,
+          outText: outp.text_tokens,
+          outAudio: outp.audio_tokens,
+        },
+        micros,
+      })}`
+    );
+  };
+
   const onMessage = (data) => {
     let evt;
     try {
@@ -591,6 +634,7 @@ export function attachSideband({
         inFlightResponses = Math.max(0, inFlightResponses - 1);
         turns += 1;
         const micros = usageToMicros(evt.response?.usage);
+        logResponse(evt.response, micros);
         if (micros === null) {
           responseWithoutUsage = true;
         } else {
@@ -610,6 +654,7 @@ export function attachSideband({
         break;
       }
       case 'conversation.item.input_audio_transcription.completed':
+        log(`[Realtime] heard ${JSON.stringify({ callId: shortId, text: clip(evt.transcript) })}`);
         spentMicros += transcriptionToMicros(evt);
         if (!shutdownReason && overBudget()) shutdown('budget');
         break;
@@ -641,7 +686,8 @@ export function attachSideband({
     ws.on('error', (err) => {
       warn('[Realtime] sideband socket error', { callId, message: err?.message || String(err) });
     });
-    ws.on('close', () => {
+    ws.on('close', (code) => {
+      if (opened && !shutdownReason && code === 1000) callEndedRemotely = true;
       // Never got a connection: try again a couple of times, since without a
       // sideband this call is not metered or capped.
       if (!opened && !shutdownReason && !ended && retries < MAX_SIDEBAND_RETRIES) {
