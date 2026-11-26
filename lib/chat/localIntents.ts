@@ -762,6 +762,23 @@ export function isOpenItemIntent(utterance: string) {
 }
 
 /**
+ * "Update the reminder for 4k tickets to Phuket", "change it to Friday",
+ * "delete the Salik reminder": a request to change data. The on-device
+ * lookups below only answer questions, so these must go to the chat agent.
+ * (A lookup used to catch "reminder for …" in a correction and reply "No
+ * reminder matches…", so the change was never made.)
+ */
+export function isChangeRequest(utterance: string): boolean {
+  const t = normalizeUtterance(utterance);
+  return (
+    /\b(update|change|rename|edit|correct|fix|move|reschedule|postpone|push back|replace|delete|remove|cancel|add|create|mark|set|make it|switch)\b/.test(
+      t
+    ) ||
+    /\b(should be|instead of|not .+ but|it'?s actually|i meant|i said)\b/.test(t)
+  );
+}
+
+/**
  * Clear UI commands that should not round-trip through the model.
  */
 export function resolveLocalIntent(
@@ -778,16 +795,19 @@ export function resolveLocalIntent(
     };
   }
 
-  const habitStatus = resolveHabitStatusIntent(text, ctx);
+  // Questions only from here to the agenda: a change goes to the chat agent.
+  const changing = isChangeRequest(text);
+
+  const habitStatus = changing ? null : resolveHabitStatusIntent(text, ctx);
   if (habitStatus) return habitStatus;
 
-  const named = resolveNamedDueIntent(text, ctx);
+  const named = changing ? null : resolveNamedDueIntent(text, ctx);
   if (named) return named;
 
-  const namedReminder = resolveNamedReminderIntent(text, ctx);
+  const namedReminder = changing ? null : resolveNamedReminderIntent(text, ctx);
   if (namedReminder) return namedReminder;
 
-  const agenda = parseAgendaQuery(text);
+  const agenda = changing ? null : parseAgendaQuery(text);
   if (agenda) {
     const who = extractWhoFilter(text, ctx.people) ?? agenda.who;
     return {

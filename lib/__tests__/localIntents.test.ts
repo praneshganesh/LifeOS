@@ -177,6 +177,24 @@ describe('agenda / reminder list intents', () => {
     }
   });
 
+  it('leaves corrections and other changes to the chat agent', () => {
+    const ctx = {
+      reminders: [{ id: 'r1', label: 'Check for 4k tickets', remindAt: localDayKey() }],
+    };
+    for (const text of [
+      'Update the reminder for 4k tickets to Phuket tickets',
+      'Change the reminder about 4k tickets to Phuket Thailand',
+      "It's Phuket Thailand, not 4k. Rename the reminder for 4k tickets",
+      'Delete the reminder for 4k tickets',
+      'Move the 4k tickets reminder to Friday',
+    ]) {
+      assert.equal(resolveLocalIntent(text, ctx), null, text);
+    }
+    // Questions are still answered on the phone.
+    assert.ok(resolveLocalIntent('show me the 4k tickets reminder', ctx));
+    assert.ok(resolveLocalIntent("what's overdue?", ctx));
+  });
+
   it('lists done today and renewals', () => {
     const done = resolveLocalIntent('what did I finish today?', {
       doneToday: [{ title: 'Meditate' }, { title: 'Packed lunch' }],
