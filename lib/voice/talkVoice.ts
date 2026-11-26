@@ -199,12 +199,14 @@ export function stopTalkSpeech() {
   }
 }
 
-type SpeakCallbacks = { onDone: () => void; onStart: () => void };
+/** `mode` says whether the reply is heard ('voice') or only shown ('text'). */
+type SpeakMode = 'voice' | 'text';
+type SpeakCallbacks = { onDone: () => void; onStart: (mode: SpeakMode) => void };
 
 async function speakWithDevice(text: string, cb: SpeakCallbacks) {
   const voice = await bestDeviceVoice();
   try {
-    cb.onStart();
+    cb.onStart('voice');
     Speech.speak(text, {
       language: voice ? undefined : 'en-US',
       voice: voice ?? undefined,
@@ -266,7 +268,7 @@ async function speakNeural(text: string, cb: SpeakCallbacks, isCurrent: () => bo
   });
   activeStop = stop;
   neuralPlayedThisSession = true;
-  cb.onStart();
+  cb.onStart('voice');
   player.play();
   return true;
 }
@@ -280,7 +282,7 @@ let speakSeq = 0;
 export function speakTalkReply(
   text: string,
   onDone: () => void,
-  onStart?: () => void
+  onStart?: (mode: SpeakMode) => void
 ) {
   stopTalkSpeech();
   const seq = ++speakSeq;
@@ -292,8 +294,8 @@ export function speakTalkReply(
       called = true;
       onDone();
     },
-    onStart: () => {
-      if (isCurrent()) onStart?.();
+    onStart: (mode) => {
+      if (isCurrent()) onStart?.(mode);
     },
   };
   void (async () => {
@@ -319,7 +321,7 @@ export function speakTalkReply(
         cb.onDone();
       };
       activeStop = stop;
-      cb.onStart();
+      cb.onStart('text');
       timer = setTimeout(stop, readMs);
       return;
     }

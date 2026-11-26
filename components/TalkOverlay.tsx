@@ -12,15 +12,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Constants from 'expo-constants';
 import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
-import Animated, {
-  Easing,
-  type SharedValue,
-  cancelAnimation,
-  useAnimatedStyle,
-  useSharedValue,
-  withRepeat,
-  withTiming,
-} from 'react-native-reanimated';
+import { useSharedValue, withTiming } from 'react-native-reanimated';
 import {
   ExpoSpeechRecognitionModule,
   useSpeechRecognitionEvent,
@@ -41,6 +33,7 @@ import {
   toSpokenText,
 } from '@/lib/voice/talkVoiceCore';
 import { realtimeTalkAvailable } from '@/lib/voice/realtime/availability';
+import { VoiceOrb, type OrbMode } from '@/components/talk/VoiceOrb';
 import { useRealtimeTalk, type ToolResult } from '@/lib/voice/realtime/useRealtimeTalk';
 import { Camera, MessageCircle, Mic, MicOff, Volume2, VolumeX, X } from 'lucide-react-native';
 import { Text } from '@/components/ui/Text';
@@ -128,168 +121,8 @@ const SPEECH_COMMIT_MS = 1800;
 
 const isExpoGo = Constants.appOwnership === 'expo';
 
-function ListeningAura({
-  active,
-  fast = false,
-}: {
-  active: boolean;
-  /** Realtime: the user is talking, so the rings move quicker. */
-  fast?: boolean;
-}) {
-  const pulse = useSharedValue(0);
-  const pulseLate = useSharedValue(0);
-
-  useEffect(() => {
-    if (!active) {
-      cancelAnimation(pulse);
-      cancelAnimation(pulseLate);
-      pulse.value = 0;
-      pulseLate.value = 0;
-      return;
-    }
-    const duration = fast ? 1400 : 2800;
-    pulse.value = withRepeat(
-      withTiming(1, { duration, easing: Easing.out(Easing.ease) }),
-      -1,
-      false
-    );
-    const t = setTimeout(() => {
-      pulseLate.value = withRepeat(
-        withTiming(1, { duration, easing: Easing.out(Easing.ease) }),
-        -1,
-        false
-      );
-    }, fast ? 450 : 900);
-    return () => clearTimeout(t);
-  }, [active, fast, pulse, pulseLate]);
-
-  const outerStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: 0.85 + pulse.value * 0.45 }],
-    opacity: (1 - pulse.value) * 0.28,
-  }));
-
-  const innerStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: 0.9 + pulseLate.value * 0.32 }],
-    opacity: (1 - pulseLate.value) * 0.22,
-  }));
-
-  if (!active) return null;
-
-  return (
-    <>
-      <Animated.View style={[styles.ring, styles.ringOuter, outerStyle]} />
-      <Animated.View style={[styles.ring, styles.ringInner, innerStyle]} />
-    </>
-  );
-}
-
-/** A soft light that swells inside the orb while it works: busy, but calm (no spinner, no dots). */
-function BusyGlow() {
-  const t = useSharedValue(0);
-  useEffect(() => {
-    t.value = withRepeat(withTiming(1, { duration: 900, easing: Easing.inOut(Easing.ease) }), -1, true);
-    return () => cancelAnimation(t);
-  }, [t]);
-  const style = useAnimatedStyle(() => ({
-    opacity: 0.08 + t.value * 0.3,
-    transform: [{ scale: 0.55 + t.value * 0.35 }],
-  }));
-  return <Animated.View pointerEvents="none" style={[styles.busyGlow, style]} />;
-}
-
-/** Soft glow behind the orb that swells with the voice (yours, or Saavi's). */
-function VoiceHalo({ level }: { level: SharedValue<number> }) {
-  const style = useAnimatedStyle(() => ({
-    transform: [{ scale: 0.95 + level.value * 0.5 }],
-    opacity: 0.12 + level.value * 0.4,
-  }));
-  return <Animated.View pointerEvents="none" style={[styles.voiceHalo, style]} />;
-}
-
-/**
- * Soft listening orb. Color comes from the theme gradient, and the disc turns.
- * `level` (0..1) is the live loudness of whoever is talking: the orb swells
- * with it, so it visibly hears you and visibly speaks. While working it swirls
- * faster with a soft inner light instead of a spinner.
- */
-function AnimatedListeningOrb({
-  busy,
-  live,
-  speaking = false,
-  level,
-}: {
-  busy: boolean;
-  live: boolean;
-  /** The assistant's voice is playing. A deeper, quicker breath. */
-  speaking?: boolean;
-  level: SharedValue<number>;
-}) {
-  const { colors } = useTheme();
-  const spin = useSharedValue(0);
-  const breathe = useSharedValue(0);
-  const big = live || busy;
-
-  useEffect(() => {
-    spin.value = 0;
-    spin.value = withRepeat(
-      withTiming(1, { duration: busy ? 2400 : live ? 9000 : 7000, easing: Easing.linear }),
-      -1,
-      false
-    );
-    breathe.value = withRepeat(
-      withTiming(1, {
-        duration: busy ? 1200 : speaking ? 900 : live ? 2200 : 1600,
-        easing: Easing.inOut(Easing.ease),
-      }),
-      -1,
-      true
-    );
-    return () => {
-      cancelAnimation(spin);
-      cancelAnimation(breathe);
-    };
-  }, [breathe, busy, live, speaking, spin]);
-
-  const spinStyle = useAnimatedStyle(() => ({
-    transform: [{ rotate: `${spin.value * 360}deg` }],
-  }));
-
-  const breatheStyle = useAnimatedStyle(() => ({
-    transform: [
-      {
-        scale:
-          1 +
-          breathe.value * (busy ? 0.05 : speaking ? 0.06 : live ? 0.04 : 0.04) +
-          level.value * 0.18,
-      },
-    ],
-  }));
-
-  return (
-    <Animated.View style={[styles.orbClip, big && styles.orbClipLive, breatheStyle]}>
-      <Animated.View style={[styles.gradientSpin, spinStyle]}>
-        <LinearGradient
-          colors={
-            big
-              ? [colors.listenGradient[0], colors.listenGradient[2], colors.listenGradient[1], colors.listenGradient[0]]
-              : [...colors.listenGradient]
-          }
-          start={{ x: 0.15, y: 0.1 }}
-          end={{ x: 0.9, y: 0.95 }}
-          style={StyleSheet.absoluteFill}
-        />
-      </Animated.View>
-      <LinearGradient
-        colors={['transparent', 'rgba(0,0,0,0.22)']}
-        style={styles.orbVignette}
-        pointerEvents="none"
-      />
-      <View style={styles.orbFace} pointerEvents="none">
-        {busy ? <BusyGlow /> : live ? null : <Mic size={30} color="#FFFFFF" strokeWidth={2} />}
-      </View>
-    </Animated.View>
-  );
-}
+/** The voice orb's box (its rings reach the edge). */
+const ORB_SIZE = 260;
 
 /**
  * Talk orb, stays open & keeps listening until the user closes it.
@@ -423,6 +256,8 @@ export function TalkOrb() {
   const [speakReplies, setSpeakReplies] = useState(true);
   /** "Checking what's due…": what the current turn is doing, under the orb. */
   const [thinkingHint, setThinkingHint] = useState('');
+  /** The current reply is being heard, so it isn't also shown as text. */
+  const [replySpoken, setReplySpoken] = useState(false);
   /** Live loudness (0..1) of whoever is talking. Drives the orb and its halo. */
   const voiceLevel = useSharedValue(0);
   /**
@@ -685,7 +520,8 @@ export function TalkOrb() {
       // Neural voice fetches audio first: allow for that, then re-arm from
       // the moment playback actually starts so we never cut a reply short.
       resumeTimerRef.current = setTimeout(resume, estimateMs + 6000);
-      speakTalkReply(spoken, resume, () => {
+      speakTalkReply(spoken, resume, (mode) => {
+        setReplySpoken(mode === 'voice');
         showReply();
         if (resumed) return;
         clearResumeTimer();
@@ -1058,6 +894,7 @@ export function TalkOrb() {
       setThinkingHint(thinkingLabel(text));
       // Drop the previous answer. Leaving it up makes the next sentence look answered.
       setReply('');
+      setReplySpoken(false);
       setHeard('');
       setPhase('thinking');
 
@@ -1526,21 +1363,37 @@ export function TalkOrb() {
   }
 
   const rtPhase = rtState.phase;
-  // Orb: connecting/thinking spin; listening breathes; the user talking or the
-  // assistant speaking adds the rings (quicker while the user talks).
   const orbLive = realtimeLive
     ? rtPhase === 'listening' || rtPhase === 'userSpeaking' || rtPhase === 'speaking'
     : phase === 'listening';
   const orbBusy = realtimeLive
     ? rtPhase === 'connecting' || rtPhase === 'thinking'
     : phase === 'thinking';
-  const orbSpeaking = realtimeLive && rtPhase === 'speaking';
   const auraActive = realtimeLive
     ? rtPhase === 'userSpeaking' || rtPhase === 'speaking'
     : orbLive;
-  const auraFast = realtimeLive && rtPhase === 'userSpeaking';
+  const orbMode: OrbMode = realtimeLive
+    ? rtPhase === 'connecting'
+      ? 'connecting'
+      : rtPhase === 'thinking'
+        ? 'thinking'
+        : rtPhase === 'speaking'
+          ? 'speaking'
+          : rtPhase === 'listening' || rtPhase === 'userSpeaking'
+            ? 'listening'
+            : 'idle'
+    : phase === 'listening'
+      ? 'listening'
+      : phase === 'thinking'
+        ? 'thinking'
+        : phase === 'reply' && replySpoken
+          ? 'speaking'
+          : 'idle';
 
-  // Above the orb: only FINAL text (what was sent), never a live guess that gets rewritten.
+  // With the voice on, the conversation is heard, not read: no transcript of
+  // what you said and no reply text, just a quiet status line. Text shows only
+  // with spoken replies off, or when a reply couldn't be spoken.
+  const showWords = !speakReplies;
   let shownHeard = '';
   let statusText = '';
   let shownReply = '';
@@ -1548,35 +1401,31 @@ export function TalkOrb() {
     if (!realtimeLive || rtPhase === 'ended') {
       statusText = 'Tap to talk';
     } else if (rtPhase === 'connecting') {
-      statusText = 'Connecting';
+      statusText = 'Connecting…';
     } else if (rtPhase === 'listening' || rtPhase === 'userSpeaking') {
       statusText = 'Listening';
     } else if (rtPhase === 'thinking') {
-      if (rtState.userText) shownHeard = rtState.userText;
-      else statusText = 'Thinking';
-    } else {
+      statusText =
+        thinkingHint || (rtState.userText ? thinkingLabel(rtState.userText) : 'Thinking…');
+      if (showWords && rtState.userText) shownHeard = rtState.userText;
+    } else if (showWords) {
       shownHeard = rtState.userText;
     }
-    if (realtimeLive && rtPhase !== 'ended' && rtPhase !== 'userSpeaking') {
+    if (showWords && realtimeLive && rtPhase !== 'ended' && rtPhase !== 'userSpeaking') {
       shownReply = rtState.assistantText;
     }
   } else {
     if (phase === 'thinking') {
-      if (heard) shownHeard = heard;
-      else statusText = 'Thinking';
+      statusText = thinkingHint || 'Thinking…';
+      if (showWords && heard) shownHeard = heard;
     } else if (phase === 'listening') {
       statusText = 'Listening';
     } else if (phase === 'idle' && !reply) {
       statusText = 'Tap to talk';
     }
-    if (phase === 'reply') shownReply = reply;
+    if (phase === 'reply' && (showWords || !replySpoken)) shownReply = reply;
   }
   const micMuted = realtimeLive && realtime.micMuted;
-  // Under the orb while a turn runs: what it's doing, not a spinner.
-  const shownHint = orbBusy
-    ? thinkingHint ||
-      (realtimeLive && rtPhase === 'thinking' && rtState.userText ? thinkingLabel(rtState.userText) : '')
-    : '';
 
   // A finished turn's hint must not show up on the next one.
   useEffect(() => {
@@ -1663,8 +1512,6 @@ export function TalkOrb() {
             </View>
 
             <View style={styles.orbWrap}>
-              {orbLive ? <VoiceHalo level={voiceLevel} /> : null}
-              <ListeningAura active={auraActive} fast={auraFast} />
               <Pressable
                 onPress={onOrbPress}
                 style={styles.orbHit}
@@ -1676,18 +1523,17 @@ export function TalkOrb() {
                       : 'Talk'
                 }
               >
-                <AnimatedListeningOrb
-                  busy={orbBusy}
-                  live={orbLive}
-                  speaking={orbSpeaking}
-                  level={voiceLevel}
-                />
+                <VoiceOrb mode={orbMode} level={voiceLevel} size={ORB_SIZE} />
+                {orbMode === 'idle' ? (
+                  <View style={styles.orbGlyph} pointerEvents="none">
+                    <Mic size={30} color="#FFFFFF" strokeWidth={2} />
+                  </View>
+                ) : null}
               </Pressable>
             </View>
 
             <View style={styles.replySlot}>
               {shownReply ? <TalkReply text={shownReply} /> : null}
-              {!shownReply && shownHint ? <Text style={styles.thinkingHint}>{shownHint}</Text> : null}
               {error ? <Text style={styles.error}>{error}</Text> : null}
               {notice ? <Text style={styles.notice}>{notice}</Text> : null}
             </View>
@@ -2055,8 +1901,8 @@ const styles = StyleSheet.create({
     marginTop: 8,
   },
   orbWrap: {
-    width: 220,
-    height: 220,
+    width: ORB_SIZE,
+    height: ORB_SIZE,
     alignItems: 'center',
     justifyContent: 'center',
     alignSelf: 'center',
@@ -2076,6 +1922,15 @@ const styles = StyleSheet.create({
   },
   orbHit: {
     zIndex: 2,
+    width: ORB_SIZE,
+    height: ORB_SIZE,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  orbGlyph: {
+    ...StyleSheet.absoluteFill,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   orbClip: {
     width: 112,
