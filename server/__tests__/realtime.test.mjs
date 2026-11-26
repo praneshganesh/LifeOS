@@ -94,7 +94,7 @@ describe('buildInstructions', () => {
   });
 
   it('contains the list example and the filled date and vocabulary', () => {
-    assert.match(text, /You've got three things today\. Pay DEWA and Salik and Pay Etisalat are both overdue/);
+    assert.match(text, /You've got two things overdue: paying DEWA and Salik, and paying Etisalat\. You also still need to do your walk today\./);
     assert.ok(text.includes('Today\\nPay DEWA and Salik · Overdue'), 'example keeps literal \\n text');
     assert.match(text, /Today is 2026-11-26 \(Asia\/Dubai\)\./);
     assert.match(text, /Spell and understand them exactly like this: Ishaan swimming, Etisalat/);
