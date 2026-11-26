@@ -12,12 +12,16 @@ import { getSupabaseAccessToken } from '@/lib/aiUsage';
 import { pickBestVoice, siblingApiUrl, type DeviceVoice } from '@/lib/voice/talkVoiceCore';
 
 const DEFAULT_CHAT_URL = 'http://localhost:8787/chat';
+/** Generous enough for a long reply to synthesize; the user is already waiting on the reply. */
+const SPEAK_TIMEOUT_MS = 9000;
 
-function chatUrl(): string {
+/** The configured chat-api URL (…/chat). Sibling endpoints hang off it via siblingApiUrl. */
+export function talkChatUrl(): string {
   return process.env.EXPO_PUBLIC_CHAT_API_URL?.trim() || DEFAULT_CHAT_URL;
 }
 
-async function voiceHeaders(): Promise<Record<string, string>> {
+/** Auth headers for every chat-api voice call (Supabase JWT, optional proxy token). */
+export async function voiceHeaders(): Promise<Record<string, string>> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   const proxyToken =
     process.env.EXPO_PUBLIC_CHAT_API_TOKEN?.trim() ||
@@ -45,7 +49,7 @@ async function postJson<T>(endpoint: string, body: unknown, timeoutMs: number): 
   try {
     const work = (async () => {
       const headers = await voiceHeaders();
-      const res = await fetch(siblingApiUrl(chatUrl(), endpoint), {
+      const res = await fetch(siblingApiUrl(talkChatUrl(), endpoint), {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
@@ -138,6 +142,17 @@ type Player = {
 let activeStop: (() => void) | null = null;
 let audioModeSet = false;
 let cachedVoice: string | null | undefined;
+/**
+ * Once the natural voice has played in a Talk session, a later failure shows
+ * text only: switching to the robotic device voice mid-conversation is worse
+ * than a silent reply.
+ */
+let neuralPlayedThisSession = false;
+
+/** Call when Talk opens. */
+export function resetTalkVoiceSession() {
+  neuralPlayedThisSession = false;
+}
 
 /** expo-audio is only in builds after this change; older binaries fall back. */
 function neuralPlaybackAvailable(): boolean {
@@ -205,7 +220,7 @@ async function speakWithDevice(text: string, cb: SpeakCallbacks) {
 }
 
 async function speakNeural(text: string, cb: SpeakCallbacks, isCurrent: () => boolean): Promise<boolean> {
-  const data = await postJson<{ base64?: string }>('speak', { text }, 5000);
+  const data = await postJson<{ base64?: string }>('speak', { text }, SPEAK_TIMEOUT_MS);
   if (!data?.base64 || !isCurrent()) return Boolean(data?.base64);
   const FileSystem = await import('expo-file-system/legacy');
   const uri = `${FileSystem.cacheDirectory}talk-reply-${Date.now()}.mp3`;
@@ -250,6 +265,7 @@ async function speakNeural(text: string, cb: SpeakCallbacks, isCurrent: () => bo
     if (s.didJustFinish) finish();
   });
   activeStop = stop;
+  neuralPlayedThisSession = true;
   cb.onStart();
   player.play();
   return true;
@@ -290,6 +306,12 @@ export function speakTalkReply(
       }
     }
     if (!isCurrent()) return;
+    if (neuralPlayedThisSession) {
+      // Text only: show the reply and carry on listening, rather than switch voices.
+      cb.onStart();
+      cb.onDone();
+      return;
+    }
     await speakWithDevice(text, cb);
   })();
 }

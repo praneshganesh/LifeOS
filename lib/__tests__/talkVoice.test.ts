@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildTalkVocabulary, pickBestVoice, siblingApiUrl } from '../voice/talkVoiceCore';
+import { buildTalkVocabulary, pickBestVoice, siblingApiUrl, toSpokenText } from '../voice/talkVoiceCore';
 
 describe('Talk vocabulary', () => {
   it('collects user names in priority order without junk or dupes', () => {
@@ -23,6 +23,130 @@ describe('siblingApiUrl', () => {
     assert.equal(siblingApiUrl('https://api.example.com/chat', 'transcribe'), 'https://api.example.com/transcribe');
     assert.equal(siblingApiUrl('https://api.example.com/v1/chat/', 'speak'), 'https://api.example.com/v1/speak');
     assert.equal(siblingApiUrl('https://api.example.com/', 'speak'), 'https://api.example.com/speak');
+  });
+
+  it('accepts a nested endpoint', () => {
+    assert.equal(
+      siblingApiUrl('https://api.example.com/chat', 'realtime/call'),
+      'https://api.example.com/realtime/call'
+    );
+    assert.equal(
+      siblingApiUrl('https://api.example.com/v1/chat/?x=1', 'realtime/call'),
+      'https://api.example.com/v1/realtime/call'
+    );
+    assert.equal(
+      siblingApiUrl('https://api.example.com/', '/realtime/call'),
+      'https://api.example.com/realtime/call'
+    );
+  });
+});
+
+describe('toSpokenText', () => {
+  it('turns the Today agenda into natural sentences', () => {
+    assert.equal(
+      toSpokenText('Today\nA · Overdue\nB · Overdue\nC · Habit\n+2 more'),
+      "You've got 3 things today. A and B are overdue, and C is a habit. There are 2 more on screen."
+    );
+  });
+
+  it('reads the spec example: overdue, reminder, class and habit lines together', () => {
+    assert.equal(
+      toSpokenText(
+        'Today\nPay Etisalat · Overdue\nPay DEWA · Overdue\nPay Salik · Overdue\nSwimming · 5:30 PM\nCall landlord · Reminder\nWalk · Habit'
+      ),
+      "You've got 6 things today. Pay Etisalat, Pay DEWA and Pay Salik are overdue, Swimming is at 5:30 PM, Call landlord is a reminder, and Walk is a habit."
+    );
+  });
+
+  it('groups plural reminders, habits and classes', () => {
+    assert.equal(
+      toSpokenText('Today\nA · Reminder\nB · Reminder\nC · Habit\nD · Habit\nE · Class\nF · Class'),
+      "You've got 6 things today. A and B are reminders, C and D are habits, and E and F are classes."
+    );
+    assert.equal(
+      toSpokenText('Today\nGym · Class\nRead · Reminder'),
+      "You've got 2 things today. Gym is a class, and Read is a reminder."
+    );
+  });
+
+  it('uses "1 thing" and "There is 1 more"', () => {
+    assert.equal(
+      toSpokenText('Today\nPay DEWA · Overdue\n+1 more'),
+      "You've got 1 thing today. Pay DEWA is overdue. There is 1 more on screen."
+    );
+  });
+
+  it('sums several "+N more" lines and ignores them in the count', () => {
+    assert.equal(
+      toSpokenText('Today\nA · Habit\n+1 more\n+2 more'),
+      "You've got 1 thing today. A is a habit. There are 3 more on screen."
+    );
+  });
+
+  it('handles the plain-title scopes (Overdue, Tomorrow, Done today)', () => {
+    assert.equal(
+      toSpokenText('Overdue\nPay Etisalat\nPay DEWA\nRenew Emirates ID\n+4 more'),
+      "You've got 3 things overdue. Pay Etisalat, Pay DEWA and Renew Emirates ID. There are 4 more on screen."
+    );
+    assert.equal(
+      toSpokenText('Tomorrow\nDentist\nSchool trip form'),
+      "You've got 2 things tomorrow. Dentist and School trip form."
+    );
+    assert.equal(
+      toSpokenText('Done today\nWalk\nRead'),
+      "You've done 2 things today. Walk and Read."
+    );
+  });
+
+  it('reads dated lists one item at a time', () => {
+    assert.equal(
+      toSpokenText('This week\nPay DEWA · Fri\nCar service · Oct 6\nRent · Tomorrow'),
+      "For this week, you've got 3 things. Pay DEWA is on Fri, Car service is on Oct 6, and Rent is tomorrow."
+    );
+    assert.equal(
+      toSpokenText('Coming up\nSwimming · tomorrow 5pm\nPay DEWA'),
+      "For coming up, you've got 2 things. Swimming is tomorrow 5pm, and Pay DEWA is coming up."
+    );
+  });
+
+  it('keeps a named heading readable', () => {
+    assert.equal(
+      toSpokenText('Next week for Saara\nSchool trip · Mon'),
+      "For next week for Saara, you've got 1 thing. School trip is on Mon."
+    );
+  });
+
+  it('leaves single-line replies unchanged', () => {
+    for (const line of [
+      'Opening that item.',
+      'Nothing overdue right now.',
+      'Done. I added “Pay DEWA” for Friday.',
+      "You've got 3 things today.",
+    ]) {
+      assert.equal(toSpokenText(line), line);
+    }
+  });
+
+  it('copes with empty and odd input', () => {
+    assert.equal(toSpokenText(''), '');
+    assert.equal(toSpokenText('\n'), '');
+    assert.equal(toSpokenText('Hello\n'), 'Hello');
+    assert.equal(toSpokenText(undefined as unknown as string), '');
+  });
+
+  it('turns other multi-line text into sentences instead of reading line breaks', () => {
+    assert.equal(
+      toSpokenText('Added the reminder.\nI also moved your bill to Friday.'),
+      'Added the reminder. I also moved your bill to Friday.'
+    );
+    assert.equal(toSpokenText('Added it\nMoved the bill'), 'Added it. Moved the bill.');
+  });
+
+  it('never leaves list symbols or line breaks in the spoken form', () => {
+    const spoken = toSpokenText('Today\nA · Overdue\nB · Class\nC · Habit\n+2 more');
+    assert.ok(!spoken.includes('·'));
+    assert.ok(!spoken.includes('\n'));
+    assert.ok(!spoken.includes('+2'));
   });
 });
 

@@ -26,18 +26,168 @@ export function buildTalkVocabulary(
   return out;
 }
 
-/** Sibling endpoint of the chat URL (…/chat → …/transcribe). */
+/**
+ * Sibling endpoint of the chat URL (…/chat → …/transcribe). The endpoint may be
+ * nested (`realtime/call`).
+ */
 export function siblingApiUrl(chatUrl: string, endpoint: string): string {
+  const path = endpoint.replace(/^\/+/, '');
   try {
     const u = new URL(chatUrl);
     u.pathname = /\/chat\/?$/.test(u.pathname)
-      ? u.pathname.replace(/\/chat\/?$/, `/${endpoint}`)
-      : `/${endpoint}`;
+      ? u.pathname.replace(/\/chat\/?$/, `/${path}`)
+      : `/${path}`;
     u.search = '';
     return u.toString();
   } catch {
-    return chatUrl.replace(/\/chat\/?$/, `/${endpoint}`);
+    return chatUrl.replace(/\/chat\/?$/, `/${path}`);
   }
+}
+
+// ── Spoken form of screen-formatted replies ────────────────────────────────
+
+const MORE_LINE = /^\+(\d+) more$/i;
+const TIME_LIKE = /^\d{1,2}(:\d{2})?\s*(am|pm)\b|^\d{1,2}:\d{2}\b/i;
+const TODAY_TOMORROW = /^(today|tomorrow)\b/i;
+/** Headings the agenda replies use (lib/chat/localIntents.ts), optionally "… for Name". */
+const KNOWN_AGENDA_HEADING =
+  /^(today|tomorrow|overdue|done today|renewals|coming up|reminders|this week|next week|this month|next month|this weekend)(\s+for\s+.+)?$/i;
+
+function joinNames(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? '';
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+function joinClauses(clauses: string[]): string {
+  if (clauses.length <= 1) return clauses[0] ?? '';
+  if (clauses.length === 2) return `${clauses[0]}, and ${clauses[1]}`;
+  return `${clauses.slice(0, -1).join(', ')}, and ${clauses[clauses.length - 1]}`;
+}
+
+function capitalize(text: string): string {
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+}
+
+function lowerFirst(text: string): string {
+  return text ? text.charAt(0).toLowerCase() + text.slice(1) : text;
+}
+
+function endSentence(text: string): string {
+  const t = text.trim();
+  return /[.!?…]$/.test(t) ? t : `${t}.`;
+}
+
+/** "Today" / "Overdue" / "This week for Saara": a short label, not a sentence. */
+function looksLikeAgendaHeading(line: string): boolean {
+  return line.length <= 48 && !line.includes(' · ') && !/[.!?:]$/.test(line);
+}
+
+/**
+ * What to SAY for a reply that is formatted for the screen.
+ *
+ * The agenda reply is a list ("Today\nA · Overdue\nB · Overdue\nC · Habit\n+2 more"),
+ * which reads aloud as a run-on of titles and dots. This turns it into
+ * sentences: "You've got 3 things today. A and B are overdue, and C is a habit.
+ * There are 2 more on screen." Single-line replies are returned unchanged. The
+ * screen keeps the list; use this for the spoken text only.
+ */
+export function toSpokenText(reply: string): string {
+  const raw = typeof reply === 'string' ? reply : '';
+  if (!raw.includes('\n')) return raw;
+  const lines = raw
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length < 2) return lines[0] ?? '';
+
+  const [heading, ...rest] = lines;
+  if (!looksLikeAgendaHeading(heading)) return lines.map(endSentence).join(' ');
+
+  let moreCount = 0;
+  const itemLines = rest.filter((line) => {
+    const m = line.match(MORE_LINE);
+    if (m) moreCount += Number(m[1]);
+    return !m;
+  });
+  if (!itemLines.length) return lines.map(endSentence).join(' ');
+
+  const items = itemLines.map((line) => {
+    const at = line.lastIndexOf(' · ');
+    return at > 0
+      ? { title: line.slice(0, at).trim(), tag: line.slice(at + 3).trim() }
+      : { title: line, tag: '' };
+  });
+  // A short first line is not enough: free text can look the same. Need a tag,
+  // a "+N more" line, or one of the headings the agenda replies actually use.
+  const isAgenda = items.some((i) => i.tag) || moreCount > 0 || KNOWN_AGENDA_HEADING.test(heading);
+  if (!isAgenda) return lines.map(endSentence).join(' ');
+
+  const count = items.length;
+  const things = `${count} ${count === 1 ? 'thing' : 'things'}`;
+  const h = heading.toLowerCase();
+  const intro =
+    h === 'today'
+      ? `You've got ${things} today.`
+      : h === 'tomorrow'
+        ? `You've got ${things} tomorrow.`
+        : h === 'overdue'
+          ? `You've got ${things} overdue.`
+          : h === 'done today'
+            ? `You've done ${things} today.`
+            : `For ${lowerFirst(heading)}, you've got ${things}.`;
+
+  // Items that share a tag read as one clause; dated or timed ones read one by one.
+  const mixed = items.some((i) => i.tag) && items.some((i) => !i.tag);
+  const groups = new Map<string, string[]>();
+  const singleTag = new Map<string, string>();
+  const clauses: string[] = [];
+  const order: string[] = [];
+  for (const item of items) {
+    const tag = item.tag.toLowerCase();
+    let key: string;
+    if (!tag) key = '';
+    else if (['overdue', 'habit', 'reminder', 'class'].includes(tag)) key = tag;
+    else {
+      key = `single:${order.length}`;
+      singleTag.set(key, item.tag);
+    }
+    if (!groups.has(key)) {
+      groups.set(key, []);
+      order.push(key);
+    }
+    groups.get(key)!.push(item.title);
+  }
+  for (const key of order) {
+    const titles = groups.get(key)!;
+    const names = joinNames(titles);
+    const many = titles.length > 1;
+    if (key === '') {
+      clauses.push(mixed ? `${names} ${many ? 'are' : 'is'} coming up` : names);
+    } else if (key === 'overdue') {
+      clauses.push(`${names} ${many ? 'are' : 'is'} overdue`);
+    } else if (key === 'habit') {
+      clauses.push(`${names} ${many ? 'are habits' : 'is a habit'}`);
+    } else if (key === 'reminder') {
+      clauses.push(`${names} ${many ? 'are reminders' : 'is a reminder'}`);
+    } else if (key === 'class') {
+      clauses.push(`${names} ${many ? 'are classes' : 'is a class'}`);
+    } else {
+      const when = singleTag.get(key) ?? '';
+      // "today", "today 5pm" / "at 5:30 PM" / "on Friday 5pm", "on Oct 6"
+      const phrase = TODAY_TOMORROW.test(when)
+        ? lowerFirst(when)
+        : TIME_LIKE.test(when)
+          ? `at ${when}`
+          : `on ${when}`;
+      clauses.push(`${names} is ${phrase}`);
+    }
+  }
+
+  const parts = [intro, `${capitalize(joinClauses(clauses))}.`];
+  if (moreCount > 0) {
+    parts.push(`There ${moreCount === 1 ? 'is' : 'are'} ${moreCount} more on screen.`);
+  }
+  return parts.join(' ');
 }
 
 export type DeviceVoice = {
