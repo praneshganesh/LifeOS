@@ -1,4 +1,5 @@
-# Fly.io, sparse Talk traffic (machines auto-stop when idle).
+# Fly.io. Realtime Talk keeps an outbound sideband socket open for the length
+# of every call, so the machine must stay running (no autostop).
 # From repo root:
 #   npm run deploy:chat-api
 # Secrets (once):
@@ -16,13 +17,16 @@ primary_region = "sin"
   OPENAI_MODEL = "gpt-4o-mini"
   CHAT_API_RPM = "30"
   CHAT_API_DAILY_MAX = "200"
+  OPENAI_REALTIME_MODEL = "gpt-realtime-2.1-mini"
+  OPENAI_REALTIME_VOICE = "marin"
+  REALTIME_ENABLED = "0"
 
 [http_service]
   internal_port = 8787
   force_https = true
-  auto_stop_machines = "stop"
+  auto_stop_machines = "off"
   auto_start_machines = true
-  min_machines_running = 0
+  min_machines_running = 1
   processes = ["app"]
 
   [[http_service.checks]]
