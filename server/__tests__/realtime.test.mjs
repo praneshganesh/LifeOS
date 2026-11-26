@@ -14,6 +14,7 @@ import {
   buildRealtimeSession,
   createRealtimeCall,
   handleRealtimeCall,
+  hangupRealtimeCall,
   realtimeEnabledFor,
   recordVoiceUsage,
   rpcVoiceAllowance,
@@ -190,6 +191,39 @@ describe('createRealtimeCall', () => {
 });
 
 // ── Cost math ─────────────────────────────────────────────────────────────
+
+describe('hangupRealtimeCall', () => {
+  it('posts to the call hang-up endpoint with the key', async () => {
+    const seen = [];
+    const out = await hangupRealtimeCall({
+      apiKey: 'sk-test',
+      callId: 'rtc_abc',
+      fetchImpl: async (url, init) => {
+        seen.push([url, init.method, init.headers.Authorization]);
+        return new Response(null, { status: 200 });
+      },
+    });
+    assert.deepEqual(seen, [['https://api.openai.com/v1/realtime/calls/rtc_abc/hangup', 'POST', 'Bearer sk-test']]);
+    assert.deepEqual(out, { ok: true, status: 200 });
+  });
+
+  it('never throws: reports the status, or 0 when the request itself fails', async () => {
+    const gone = await hangupRealtimeCall({
+      apiKey: 'k',
+      callId: 'rtc_gone',
+      fetchImpl: async () => new Response('{}', { status: 404 }),
+    });
+    assert.deepEqual(gone, { ok: false, status: 404 });
+    const down = await hangupRealtimeCall({
+      apiKey: 'k',
+      callId: 'rtc_x',
+      fetchImpl: async () => {
+        throw new Error('network down');
+      },
+    });
+    assert.deepEqual(down, { ok: false, status: 0, message: 'network down' });
+  });
+});
 
 describe('usageToMicros', () => {
   it('prices every token class: the arithmetic written out', () => {
@@ -475,6 +509,7 @@ function harness(overrides = {}) {
   const logs = [];
   const warnings = [];
   const ended = [];
+  const hungUp = [];
   const base = {
     apiKey: 'sk-test',
     callId: `rtc_${Math.random().toString(36).slice(2)}`,
@@ -489,11 +524,15 @@ function harness(overrides = {}) {
     log: (...a) => logs.push(a.join(' ')),
     warn: (...a) => warnings.push(a),
     onEnd: (s) => ended.push(s),
+    hangup: async (id) => {
+      hungUp.push(id);
+      return { ok: true, status: 200 };
+    },
     ...overrides,
   };
   const sideband = attachSideband(base);
   const ws = FakeWebSocket.instances[0];
-  return { sideband, ws, clock, recorded, logs, warnings, ended, opts: base };
+  return { sideband, ws, clock, recorded, logs, warnings, ended, hungUp, opts: base };
 }
 
 const USAGE_8426 = {
@@ -512,7 +551,10 @@ describe('attachSideband', () => {
   it('connects to the call with the bearer header', () => {
     const h = harness({ callId: 'rtc_connect' });
     assert.equal(h.ws.url, 'wss://api.openai.com/v1/realtime?call_id=rtc_connect');
-    assert.deepEqual(h.ws.options, { headers: { Authorization: 'Bearer sk-test' } });
+    assert.deepEqual(h.ws.options, {
+      headers: { Authorization: 'Bearer sk-test' },
+      handshakeTimeout: 5000,
+    });
     h.ws.open();
     h.ws.close();
   });
@@ -769,6 +811,7 @@ describe('attachSideband', () => {
       now: clock.now,
       timers: clock.timers,
       recordUsage: async () => {},
+      hangup: async () => ({ ok: true, status: 200 }),
       log: (...a) => logs.push(a.join(' ')),
       warn: () => {},
     };
@@ -842,6 +885,91 @@ describe('attachSideband', () => {
     assert.equal(h.clock.pending(), 0, 'no tick, max-duration or retry timer left');
     h.clock.advance(60_000);
     assert.equal(FakeWebSocket.instances.length, 1, 'the cancelled retry never connects');
+  });
+
+  describe('ending the call on OpenAI (hang-up)', () => {
+    it('ends a call whose sideband never connected, straight away', async () => {
+      const h = harness({ callId: 'rtc_unmetered' });
+      h.ws.close();
+      h.clock.advance(500);
+      FakeWebSocket.instances[1].close();
+      h.clock.advance(1_000);
+      assert.deepEqual(h.hungUp, [], 'not while a retry is still possible');
+      FakeWebSocket.instances[2].close();
+      await settle();
+      assert.deepEqual(h.hungUp, ['rtc_unmetered']);
+    });
+
+    it('ends a call whose sideband drops mid-call (a no-op if the phone had hung up)', async () => {
+      const h = harness({ callId: 'rtc_dropped' });
+      h.ws.open();
+      h.ws.receive(doneWithUsage());
+      h.ws.close();
+      await settle();
+      assert.deepEqual(h.hungUp, ['rtc_dropped']);
+      assert.equal(h.clock.pending(), 0);
+    });
+
+    it('after a budget stop, waits 10 s for the goodbye before ending the call', async () => {
+      const h = harness({ callId: 'rtc_budget', budget: { usedMicros: 0, limitMicros: 100 } });
+      h.ws.open();
+      h.ws.receive(doneWithUsage()); // over budget: update + goodbye
+      h.ws.receive({ type: 'response.created' });
+      h.ws.receive(doneWithUsage()); // goodbye generated: socket closes
+      await settle();
+      assert.equal(h.ended.length, 1);
+      assert.deepEqual(h.hungUp, [], 'the goodbye is still playing on the phone');
+
+      h.clock.advance(9_999);
+      await settle();
+      assert.deepEqual(h.hungUp, []);
+      h.clock.advance(1);
+      await settle();
+      assert.deepEqual(h.hungUp, ['rtc_budget']);
+      assert.equal(h.clock.pending(), 0);
+    });
+
+    it('ends the previous call when the same user starts a new one', async () => {
+      const userId = 'user-two-calls-aaaaaaaa';
+      const first = harness({ callId: 'rtc_first', userId });
+      first.ws.open();
+      const firstSocket = first.ws;
+      const firstClock = first.clock;
+      const second = harness({ callId: 'rtc_second', userId });
+      assert.equal(firstSocket.sent[0].type, 'session.update');
+      firstSocket.receive(doneWithUsage()); // its goodbye finishes
+      await settle();
+      firstClock.advance(10_000);
+      await settle();
+      assert.deepEqual(first.hungUp, ['rtc_first']);
+      assert.deepEqual(second.hungUp, []);
+      second.ws.close();
+      await settle();
+    });
+
+    it('a failed hang-up is logged, but a 4xx (call already over) is not', async () => {
+      const failing = harness({ hangup: async () => ({ ok: false, status: 500 }) });
+      failing.ws.open();
+      failing.ws.close();
+      await settle();
+      assert.ok(failing.warnings.some((w) => String(w[0]).includes('hang-up failed')));
+
+      const gone = harness({ hangup: async () => ({ ok: false, status: 404 }) });
+      gone.ws.open();
+      gone.ws.close();
+      await settle();
+      assert.ok(!gone.warnings.some((w) => String(w[0]).includes('hang-up failed')));
+
+      const throwing = harness({
+        hangup: async () => {
+          throw new Error('boom');
+        },
+      });
+      throwing.ws.open();
+      throwing.ws.close();
+      await settle();
+      assert.ok(throwing.warnings.some((w) => String(w[0]).includes('hang-up failed')));
+    });
   });
 
   it('sets session fields refused at call creation as soon as the socket opens', () => {
@@ -1102,12 +1230,19 @@ describe('handleRealtimeCall', () => {
     });
   });
 
-  it("still answers the phone if attaching the sideband throws", async () => {
+  it('ends the call and falls back if the sideband cannot be attached', async () => {
+    const hungUp = [];
     const { out } = await route({ REALTIME_ENABLED: '1' }, { sdp: OFFER }, {
       attachSideband: () => {
         throw new Error('ws exploded');
       },
+      hangupRealtimeCall: async (args) => {
+        hungUp.push(args);
+        return { ok: true, status: 200 };
+      },
     });
-    assert.equal(out.status, 200);
+    assert.deepEqual(hungUp, [{ apiKey: 'sk-test', callId: 'rtc_route' }]);
+    assert.equal(out.status, 502);
+    assert.deepEqual(out.body, { error: 'Could not start voice', fallback: true });
   });
 });

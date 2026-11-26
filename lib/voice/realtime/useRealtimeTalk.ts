@@ -36,6 +36,12 @@ export type UseRealtimeTalkOptions = {
 export const IDLE_TIMEOUT_MS = 45_000;
 /** After the server turns turn-detection off, hang up once the goodbye ends, or after this. */
 export const SERVER_STOP_GRACE_MS = 6_000;
+/**
+ * A call cut from outside this soon after connecting never really got going
+ * (the server ends calls it cannot meter): use the relay pipeline instead of
+ * leaving the user at "Tap to talk".
+ */
+export const EARLY_DROP_MS = 30_000;
 
 type Action = { evt: RtEvent; now: number };
 
@@ -65,6 +71,7 @@ export function useRealtimeTalk(options: UseRealtimeTalkOptions) {
   const toolBusyRef = useRef(false);
   const lastModalitiesRef = useRef<'audio' | 'text'>('audio');
   const stopArmedRef = useRef(false);
+  const connectedAtRef = useRef(0);
 
   // Latest values for callbacks that outlive a render.
   const pendingRef = useRef(state.pendingToolCalls);
@@ -82,10 +89,11 @@ export function useRealtimeTalk(options: UseRealtimeTalkOptions) {
 
   /**
    * End the call. Idempotent. `silent` skips onEnded: used when the owner
-   * itself is closing the overlay or switching engines.
+   * itself is closing the overlay or switching engines. `dropped` means the
+   * call was ended from outside (the server, or a lost connection).
    */
   const finishCall = useCallback(
-    ({ silent = false }: { silent?: boolean } = {}) => {
+    ({ silent = false, dropped = false }: { silent?: boolean; dropped?: boolean } = {}) => {
       const wasLive = !endedRef.current;
       endedRef.current = true;
       abortRef.current?.abort();
@@ -95,7 +103,10 @@ export function useRealtimeTalk(options: UseRealtimeTalkOptions) {
       call?.close();
       if (wasLive) {
         emit({ type: 'local.closed' });
-        if (!silent) onEndedRef.current();
+        if (silent) return;
+        const early = dropped && Date.now() - connectedAtRef.current < EARLY_DROP_MS;
+        if (early) onFallbackRef.current('Voice call dropped');
+        else onEndedRef.current();
       }
     },
     [emit]
@@ -129,7 +140,7 @@ export function useRealtimeTalk(options: UseRealtimeTalkOptions) {
         if (__DEV__) console.log('[Realtime] remote audio track started');
       },
       // 'remote' / 'failed' mid-call. Our own close() lands here too and is a no-op.
-      onClosed: () => finishCall(),
+      onClosed: (reason) => finishCall({ dropped: reason !== 'local' }),
     };
 
     void (async () => {
@@ -146,6 +157,7 @@ export function useRealtimeTalk(options: UseRealtimeTalkOptions) {
           return;
         }
         callRef.current = call;
+        connectedAtRef.current = Date.now();
         emit({ type: 'local.connected' });
         setReady(true);
       } catch (err) {

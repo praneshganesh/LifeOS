@@ -1316,6 +1316,8 @@ export function TalkOrb() {
   const onRealtimeFallback = useCallback(
     (reason: string, status?: number) => {
       console.log('[Talk] realtime unavailable, using relay', { reason, status });
+      // Also reached when a live call is cut just after it started.
+      clearAfterSpeech();
       realtimeFallbackForSession.current = true;
       setRealtimeWanted(false);
       setEngine('relay');
@@ -1324,7 +1326,7 @@ export function TalkOrb() {
       else if (status !== 503) showNotice('Using standard voice for now');
       if (sessionActiveRef.current && openRef.current) void startListenRef.current();
     },
-    [showNotice]
+    [clearAfterSpeech, showNotice]
   );
 
   /** The call is over (idle, hang-up, server stop, lost connection): wait for a tap. */

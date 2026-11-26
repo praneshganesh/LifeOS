@@ -43,6 +43,11 @@ const CALL_TIMEOUT_MS = 8_000;
 const TICK_MS = 15_000;
 const SHUTDOWN_CLOSE_MS = 8_000;
 const MAX_SIDEBAND_RETRIES = 2;
+/** A sideband connection attempt that hangs is given up on, so the retries (and then the hang-up) happen. */
+const SIDEBAND_HANDSHAKE_MS = 5_000;
+/** After a goodbye, wait this long before ending the call, so the phone can play it and hang up itself. */
+const HANGUP_AFTER_GOODBYE_MS = 10_000;
+const HANGUP_TIMEOUT_MS = 5_000;
 /** Below this the call would be cut off almost immediately, so don't start it. */
 const MIN_REMAINING_MICROS = 2_000;
 const MAX_SDP_LENGTH = 20_000;
@@ -210,6 +215,30 @@ export async function createRealtimeCall({
   return { answerSdp: await res.text(), callId };
 }
 
+/**
+ * End a call on OpenAI's side (`POST /v1/realtime/calls/{call_id}/hangup`).
+ * This is what makes the cap a server-side one: the call is over whatever the
+ * phone does. Best effort and never throws. Returns { ok, status }; a 4xx
+ * means the call had already ended, which is the normal case.
+ */
+export async function hangupRealtimeCall({
+  apiKey,
+  callId,
+  fetchImpl = fetch,
+  timeoutMs = HANGUP_TIMEOUT_MS,
+}) {
+  try {
+    const res = await fetchImpl(`${REALTIME_CALLS_URL}/${encodeURIComponent(callId)}/hangup`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    return { ok: res.ok, status: res.status };
+  } catch (err) {
+    return { ok: false, status: 0, message: err?.message || String(err) };
+  }
+}
+
 // ── Cost math ─────────────────────────────────────────────────────────────
 
 const count = (v) => {
@@ -360,6 +389,7 @@ export function attachSideband({
   maxSessionMs = MAX_SESSION_MS,
   tickMs = TICK_MS,
   sessionUpdateOnOpen = null,
+  hangup = (id) => hangupRealtimeCall({ apiKey, callId: id }),
   onEnd,
 }) {
   // One concurrent call per user: the newest wins.
@@ -485,6 +515,21 @@ export function attachSideband({
     closeTimer = timers.setTimeout(closeSocket, SHUTDOWN_CLOSE_MS);
   };
 
+  /** End the call itself. Usually a no-op: the phone has already hung up. */
+  const endCall = () => {
+    Promise.resolve()
+      .then(() => hangup(callId))
+      .then((out) => {
+        // A 4xx is the call being over already. Anything else means it may still be running.
+        if (out && !out.ok && !(out.status >= 400 && out.status < 500)) {
+          warn('[Realtime] hang-up failed', { callId, status: out.status, message: out.message });
+        }
+      })
+      .catch((err) => {
+        warn('[Realtime] hang-up failed', { callId, message: err?.message || String(err) });
+      });
+  };
+
   const finalize = async () => {
     if (ended) return;
     ended = true;
@@ -492,6 +537,11 @@ export function attachSideband({
     clearTimeout_(maxTimer);
     clearTimeout_(closeTimer);
     clearTimeout_(retryTimer);
+    // Without this socket the call can't be metered or capped, so it must not
+    // go on: end it on OpenAI's side. After a goodbye, give the phone time to
+    // play it and hang up on its own first.
+    if (goodbyeSent) timers.setTimeout(endCall, HANGUP_AFTER_GOODBYE_MS);
+    else endCall();
     meterFallback();
     await flush();
     activeSidebands.delete(callId);
@@ -564,6 +614,7 @@ export function attachSideband({
   const connect = () => {
     ws = new WebSocketImpl(`${REALTIME_WS_URL}?call_id=${encodeURIComponent(callId)}`, {
       headers: { Authorization: `Bearer ${apiKey}` },
+      handshakeTimeout: SIDEBAND_HANDSHAKE_MS,
     });
     ws.on('open', () => {
       opened = true;
@@ -585,7 +636,7 @@ export function attachSideband({
         return;
       }
       if (!opened && !ended && !shutdownReason) {
-        warn('[Realtime] sideband never connected, call is unmetered', { callId });
+        warn('[Realtime] sideband never connected, ending the call', { callId });
       }
       void finalize();
     });
@@ -644,6 +695,7 @@ export async function handleRealtimeCall({
   const allowanceFor = deps.rpcVoiceAllowance || rpcVoiceAllowance;
   const createCall = deps.createRealtimeCall || createRealtimeCall;
   const attach = deps.attachSideband || attachSideband;
+  const hangupCall = deps.hangupRealtimeCall || hangupRealtimeCall;
   const error = deps.error || console.warn;
 
   if (!sb || !userId || !accessToken) {
@@ -735,11 +787,14 @@ export async function handleRealtimeCall({
       ...(toolsOverSideband ? { sessionUpdateOnOpen: toolsOverSideband } : {}),
     });
   } catch (err) {
-    // The call is live; the phone still gets its answer. Make the gap loud.
-    error('[Realtime] sideband attach failed, call is unmetered', {
+    // The call exists but can't be metered or capped: end it, and let the
+    // phone use the relay pipeline.
+    error('[Realtime] sideband attach failed, ending the call', {
       callId: call.callId,
       message: err?.message,
     });
+    await hangupCall({ apiKey, callId: call.callId });
+    return { status: 502, body: { error: 'Could not start voice', fallback: true } };
   }
 
   return {
