@@ -38,7 +38,7 @@ export const PRICES = {
 export const FALLBACK_MICROS_PER_SECOND = Number(process.env.RT_FALLBACK_MICROS_PER_SEC || 500); // $0.03/min
 
 const REALTIME_CALLS_URL = 'https://api.openai.com/v1/realtime/calls';
-const REALTIME_WS_URL = 'https://api.openai.com/v1/realtime';
+const REALTIME_WS_URL = 'wss://api.openai.com/v1/realtime';
 const CALL_TIMEOUT_MS = 8_000;
 const TICK_MS = 15_000;
 const SHUTDOWN_CLOSE_MS = 8_000;
@@ -359,6 +359,7 @@ export function attachSideband({
   warn = console.warn,
   maxSessionMs = MAX_SESSION_MS,
   tickMs = TICK_MS,
+  sessionUpdateOnOpen = null,
   onEnd,
 }) {
   // One concurrent call per user: the newest wins.
@@ -469,7 +470,12 @@ export function attachSideband({
       session: { type: 'realtime', audio: { input: { turn_detection: null } }, tools: [] },
     });
     if (!ws || ws.readyState !== 1) {
+      // Still connecting: closing it fires `close`, which finishes up. Already
+      // closed (waiting for a retry that was just cancelled): nothing will
+      // fire, so finish up here, or the timers and the registry entry leak.
+      const alreadyClosed = !ws || ws.readyState === 3;
       closeSocket();
+      if (alreadyClosed) void finalize();
       return;
     }
     // A response.create while another response is mid-flight is rejected, so
@@ -561,6 +567,10 @@ export function attachSideband({
     });
     ws.on('open', () => {
       opened = true;
+      // Session fields OpenAI refused at call creation (spec section 15): set them now.
+      if (sessionUpdateOnOpen && !shutdownReason) {
+        send({ type: 'session.update', session: { type: 'realtime', ...sessionUpdateOnOpen } });
+      }
     });
     ws.on('message', onMessage);
     ws.on('error', (err) => {
@@ -610,6 +620,9 @@ export function realtimeEnabledFor(userId, env = process.env) {
 }
 
 export { MAX_REALTIME_BODY_BYTES };
+
+/** Which optional session fields `/v1/realtime/calls` has refused on this machine (spec section 15). */
+const sessionShape = { dropMaxOutputTokens: false, toolsOverSideband: false };
 
 /**
  * The whole route after authentication, as a function that returns
@@ -671,16 +684,43 @@ export async function handleRealtimeCall({
     timezone: body.timezone,
   });
 
+  // Spec section 15: if OpenAI refuses the session because of `max_output_tokens`,
+  // `tools` or `tool_choice`, drop `max_output_tokens` first; if the tools are
+  // still refused, start without them and set them over the sideband instead.
+  // What worked is remembered, so later calls don't repeat the failed attempts.
+  const shape = deps.sessionShape || sessionShape;
   let call;
-  try {
-    call = await createCall({ apiKey, sdp, session, safetyId: safetyIdFor(userId) });
-  } catch (err) {
-    error('[Realtime] call creation failed', {
-      status: err?.status,
-      message: err?.message,
-      body: typeof err?.body === 'string' ? err.body.slice(0, 500) : undefined,
-    });
-    return { status: 502, body: { error: 'Could not start voice', fallback: true } };
+  let toolsOverSideband = null;
+  for (;;) {
+    const attempt = { ...session };
+    if (shape.dropMaxOutputTokens) delete attempt.max_output_tokens;
+    if (shape.toolsOverSideband) {
+      toolsOverSideband = { tools: session.tools, tool_choice: session.tool_choice };
+      delete attempt.tools;
+      delete attempt.tool_choice;
+    }
+    try {
+      call = await createCall({ apiKey, sdp, session: attempt, safetyId: safetyIdFor(userId) });
+      break;
+    } catch (err) {
+      const detail = typeof err?.body === 'string' ? err.body : '';
+      const clientError = err?.status >= 400 && err?.status < 500;
+      const namesField = /max_output_tokens|tool_choice|tools/.test(detail);
+      error('[Realtime] call creation failed', {
+        status: err?.status,
+        message: err?.message,
+        body: detail.slice(0, 500) || undefined,
+      });
+      if (clientError && namesField && !shape.dropMaxOutputTokens) {
+        shape.dropMaxOutputTokens = true;
+        continue;
+      }
+      if (clientError && /tool_choice|tools/.test(detail) && !shape.toolsOverSideband) {
+        shape.toolsOverSideband = true;
+        continue;
+      }
+      return { status: 502, body: { error: 'Could not start voice', fallback: true } };
+    }
   }
 
   try {
@@ -692,6 +732,7 @@ export async function handleRealtimeCall({
         usedMicros: voiceAllowance.usedMicros || 0,
         limitMicros: voiceAllowance.limitMicros,
       },
+      ...(toolsOverSideband ? { sessionUpdateOnOpen: toolsOverSideband } : {}),
     });
   } catch (err) {
     // The call is live; the phone still gets its answer. Make the gap loud.

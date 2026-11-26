@@ -511,7 +511,7 @@ const doneWithoutUsage = () => ({ type: 'response.done', response: { output: [] 
 describe('attachSideband', () => {
   it('connects to the call with the bearer header', () => {
     const h = harness({ callId: 'rtc_connect' });
-    assert.equal(h.ws.url, 'https://api.openai.com/v1/realtime?call_id=rtc_connect');
+    assert.equal(h.ws.url, 'wss://api.openai.com/v1/realtime?call_id=rtc_connect');
     assert.deepEqual(h.ws.options, { headers: { Authorization: 'Bearer sk-test' } });
     h.ws.open();
     h.ws.close();
@@ -827,6 +827,32 @@ describe('attachSideband', () => {
     assert.equal(h.ended.length, 1);
     assert.ok(h.warnings.some((w) => String(w[0]).includes('never connected')));
   });
+
+  it('a shutdown that lands between connection retries still finishes and leaves nothing running', async () => {
+    const before = activeSidebandCount();
+    const h = harness({ callId: 'rtc_between' });
+    assert.equal(activeSidebandCount(), before + 1);
+    h.ws.close(); // never opened: a retry is now scheduled
+    h.sideband.shutdown('replaced');
+    await settle();
+
+    assert.equal(h.ended.length, 1);
+    assert.equal(h.ended[0].reason, 'replaced');
+    assert.equal(activeSidebandCount(), before, 'unregistered');
+    assert.equal(h.clock.pending(), 0, 'no tick, max-duration or retry timer left');
+    h.clock.advance(60_000);
+    assert.equal(FakeWebSocket.instances.length, 1, 'the cancelled retry never connects');
+  });
+
+  it('sets session fields refused at call creation as soon as the socket opens', () => {
+    const tools = [{ type: 'function', name: 'saavi' }];
+    const h = harness({ sessionUpdateOnOpen: { tools, tool_choice: 'auto' } });
+    assert.deepEqual(h.ws.sent, []);
+    h.ws.open();
+    assert.deepEqual(h.ws.sent, [
+      { type: 'session.update', session: { type: 'realtime', tools, tool_choice: 'auto' } },
+    ]);
+  });
 });
 
 // ── POST /realtime/call (route logic) ─────────────────────────────────────
@@ -997,6 +1023,82 @@ describe('handleRealtimeCall', () => {
       callId: 'rtc_route',
       userId: USER,
       budget: { usedMicros: 20_000, limitMicros: 150_000 },
+    });
+  });
+
+  describe('session fields OpenAI refuses (spec section 15)', () => {
+    const refuse = (param) =>
+      Object.assign(new Error('Realtime call failed (400)'), {
+        status: 400,
+        body: JSON.stringify({ error: { message: `Unknown parameter: 'session.${param}'.`, param: `session.${param}` } }),
+      });
+
+    it('drops only max_output_tokens first and retries', async () => {
+      const sessionShape = { dropMaxOutputTokens: false, toolsOverSideband: false };
+      const sessions = [];
+      const { out, calls } = await route({ REALTIME_ENABLED: '1' }, { sdp: OFFER }, {
+        sessionShape,
+        createRealtimeCall: async (args) => {
+          sessions.push(args.session);
+          if ('max_output_tokens' in args.session) throw refuse('max_output_tokens');
+          return { answerSdp: 'v=0 answer', callId: 'rtc_retry_fields' };
+        },
+      });
+      assert.equal(out.status, 200);
+      assert.equal(sessions.length, 2);
+      assert.equal(sessions[0].max_output_tokens, 400);
+      assert.ok(!('max_output_tokens' in sessions[1]));
+      assert.deepEqual(sessions[1].tools, TOOLS, 'tools stay in the session');
+      assert.ok(!('sessionUpdateOnOpen' in calls.attach[0]));
+      assert.deepEqual(sessionShape, { dropMaxOutputTokens: true, toolsOverSideband: false });
+    });
+
+    it('if the tools are still refused, starts without them and sets them over the sideband', async () => {
+      const sessionShape = { dropMaxOutputTokens: false, toolsOverSideband: false };
+      const sessions = [];
+      const { out, calls } = await route({ REALTIME_ENABLED: '1' }, { sdp: OFFER }, {
+        sessionShape,
+        createRealtimeCall: async (args) => {
+          sessions.push(args.session);
+          if ('tools' in args.session) throw refuse('tools');
+          return { answerSdp: 'v=0 answer', callId: 'rtc_no_tools' };
+        },
+      });
+      assert.equal(out.status, 200);
+      assert.equal(sessions.length, 3, 'as sent, then without max_output_tokens, then without tools');
+      assert.ok('tools' in sessions[1] && !('max_output_tokens' in sessions[1]));
+      assert.ok(!('tools' in sessions[2]) && !('tool_choice' in sessions[2]));
+      assert.deepEqual(calls.attach[0].sessionUpdateOnOpen, { tools: TOOLS, tool_choice: 'auto' });
+    });
+
+    it('remembers what worked, so the next call goes straight through', async () => {
+      const sessionShape = { dropMaxOutputTokens: true, toolsOverSideband: true };
+      const { out, calls } = await route({ REALTIME_ENABLED: '1' }, { sdp: OFFER }, { sessionShape });
+      assert.equal(out.status, 200);
+      assert.equal(calls.create.length, 1);
+      assert.ok(!('max_output_tokens' in calls.create[0].session));
+      assert.ok(!('tools' in calls.create[0].session));
+      assert.deepEqual(calls.attach[0].sessionUpdateOnOpen, { tools: TOOLS, tool_choice: 'auto' });
+    });
+
+    it('does not retry a server error or an unrelated rejection', async () => {
+      for (const err of [
+        Object.assign(new Error('x'), { status: 500, body: 'tools exploded' }),
+        Object.assign(new Error('x'), { status: 400, body: 'invalid sdp' }),
+      ]) {
+        const sessionShape = { dropMaxOutputTokens: false, toolsOverSideband: false };
+        let attempts = 0;
+        const { out } = await route({ REALTIME_ENABLED: '1' }, { sdp: OFFER }, {
+          sessionShape,
+          createRealtimeCall: async () => {
+            attempts += 1;
+            throw err;
+          },
+        });
+        assert.equal(out.status, 502);
+        assert.equal(attempts, 1);
+        assert.deepEqual(sessionShape, { dropMaxOutputTokens: false, toolsOverSideband: false });
+      }
     });
   });
 
