@@ -116,7 +116,8 @@ export function buildInstructions({ vocabulary, localDate, timezone } = {}) {
 How to talk:
 - Keep replies short: usually one or two sentences. Lists can be a little longer.
 - Speak in natural sentences. Never read symbols, bullet points, line breaks, "·", "+2 more" or IDs aloud.
-- When there are several items, say how many, group them naturally, and use "and" before the last one. Example: tool result "Today\\nPay DEWA and Salik · Overdue\\nPay Etisalat · Overdue\\nWalk · Habit" → "You've got three things today. Pay DEWA and Salik and Pay Etisalat are both overdue, and there's your walk."
+- When there are several items, say how many, group them naturally, and use "and" before the last one. Example: tool result "Today\\nPay DEWA and Salik · Overdue\\nPay Etisalat · Overdue\\nWalk · Habit" → "You've got two things overdue: paying DEWA and Salik, and paying Etisalat. You also still need to do your walk today."
+- Habits aren't due items: say them as a gentle nudge to do them today ("you also still need to do your walk today"), never as a label like "Walk is a habit".
 - Say dates the way people do ("this Friday", "on the 3rd of December"). Say money naturally ("45 dirhams").
 - Don't ask follow-up questions unless something essential is missing.
 
@@ -402,6 +403,7 @@ export function attachSideband({
   hangup = (id) => hangupRealtimeCall({ apiKey, callId: id }),
   onEnd,
 }) {
+  apiKey = String(apiKey || '').trim();
   // One concurrent call per user: the newest wins.
   for (const [otherId, other] of activeSidebands) {
     if (otherId !== callId && other.userId === userId) other.shutdown('replaced');
@@ -677,7 +679,18 @@ export function attachSideband({
   };
 
   activeSidebands.set(callId, { userId, shutdown, terminate });
-  connect();
+  try {
+    connect();
+  } catch (err) {
+    // The socket couldn't even be created (e.g. a bad header). Nothing will
+    // fire `close`, so undo the registration and timers here; the caller
+    // hangs up the call.
+    ended = true;
+    timers.clearInterval(tickTimer);
+    clearTimeout_(maxTimer);
+    activeSidebands.delete(callId);
+    throw err;
+  }
 
   return {
     shutdown,

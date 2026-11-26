@@ -983,6 +983,19 @@ describe('attachSideband', () => {
     ]);
   });
 
+  it('cleans up when the socket cannot even be created, and trims the key', () => {
+    class Throwing {
+      constructor(url, options) {
+        Throwing.seen = options.headers.Authorization;
+        throw new TypeError('Invalid character in header content ["Authorization"]');
+      }
+    }
+    const before = activeSidebandCount();
+    assert.throws(() => harness({ apiKey: 'sk-test\n', WebSocketImpl: Throwing }), /Invalid character/);
+    assert.equal(Throwing.seen, 'Bearer sk-test');
+    assert.equal(activeSidebandCount(), before, 'registry entry removed');
+  });
+
   describe('server shutdown (endAllSidebands)', () => {
     it('flushes usage and hangs up every live call at once, even after a goodbye', async () => {
       const a = harness({ callId: 'rtc_term_a' });

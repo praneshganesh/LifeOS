@@ -77,6 +77,12 @@ function endSentence(text: string): string {
   return /[.!?…]$/.test(t) ? t : `${t}.`;
 }
 
+/** "Walk" → "your walk"; longer habit titles ("Read 10 pages") read as they are. */
+function habitPhrase(title: string): string {
+  const t = title.trim();
+  return /^\S+$/.test(t) ? `your ${t.toLowerCase()}` : lowerFirst(t);
+}
+
 /** "Today" / "Overdue" / "This week for Saara": a short label, not a sentence. */
 function looksLikeAgendaHeading(line: string): boolean {
   return line.length <= 48 && !line.includes(' · ') && !/[.!?:]$/.test(line);
@@ -122,9 +128,33 @@ export function toSpokenText(reply: string): string {
   const isAgenda = items.some((i) => i.tag) || moreCount > 0 || KNOWN_AGENDA_HEADING.test(heading);
   if (!isAgenda) return lines.map(endSentence).join(' ');
 
+  const h = heading.toLowerCase();
+  // Habits aren't due items: "Walk is a habit" sounds like a label being read
+  // out. Say them as a nudge after the rest ("You also still need to complete
+  // your walk for the day."), and leave them out of the count. A done list is
+  // different: those habits are finished, so they stay in the list.
+  const nudgeHabits = h !== 'done today';
+  const habitTitles = nudgeHabits
+    ? items.filter((i) => i.tag.toLowerCase() === 'habit').map((i) => i.title)
+    : [];
+  if (habitTitles.length) {
+    const others = items.filter((i) => i.tag.toLowerCase() !== 'habit');
+    const nudge = `${others.length ? 'You also still need' : 'You still need'} to complete ${joinNames(
+      habitTitles.map(habitPhrase)
+    )} for the day.`;
+    const more =
+      moreCount > 0
+        ? ` There ${moreCount === 1 ? 'is' : 'are'} ${moreCount} more on screen.`
+        : '';
+    if (!others.length) return `${nudge}${more}`;
+    const rest = toSpokenText(
+      [heading, ...others.map((i) => (i.tag ? `${i.title} · ${i.tag}` : i.title))].join('\n')
+    );
+    return `${rest} ${nudge}${more}`;
+  }
+
   const count = items.length;
   const things = `${count} ${count === 1 ? 'thing' : 'things'}`;
-  const h = heading.toLowerCase();
   const intro =
     h === 'today'
       ? `You've got ${things} today.`

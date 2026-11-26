@@ -45,7 +45,7 @@ describe('toSpokenText', () => {
   it('turns the Today agenda into natural sentences', () => {
     assert.equal(
       toSpokenText('Today\nA · Overdue\nB · Overdue\nC · Habit\n+2 more'),
-      "You've got 3 things today. A and B are overdue, and C is a habit. There are 2 more on screen."
+      "You've got 2 things today. A and B are overdue. You also still need to complete your c for the day. There are 2 more on screen."
     );
   });
 
@@ -54,19 +54,34 @@ describe('toSpokenText', () => {
       toSpokenText(
         'Today\nPay Etisalat · Overdue\nPay DEWA · Overdue\nPay Salik · Overdue\nSwimming · 5:30 PM\nCall landlord · Reminder\nWalk · Habit'
       ),
-      "You've got 6 things today. Pay Etisalat, Pay DEWA and Pay Salik are overdue, Swimming is at 5:30 PM, Call landlord is a reminder, and Walk is a habit."
+      "You've got 5 things today. Pay Etisalat, Pay DEWA and Pay Salik are overdue, Swimming is at 5:30 PM, and Call landlord is a reminder. You also still need to complete your walk for the day."
     );
   });
 
   it('groups plural reminders, habits and classes', () => {
     assert.equal(
       toSpokenText('Today\nA · Reminder\nB · Reminder\nC · Habit\nD · Habit\nE · Class\nF · Class'),
-      "You've got 6 things today. A and B are reminders, C and D are habits, and E and F are classes."
+      "You've got 4 things today. A and B are reminders, and E and F are classes. You also still need to complete your c and your d for the day."
     );
     assert.equal(
       toSpokenText('Today\nGym · Class\nRead · Reminder'),
       "You've got 2 things today. Gym is a class, and Read is a reminder."
     );
+  });
+
+  it('says habits as a nudge, not a label (the user\'s "what is overdue" example)', () => {
+    assert.equal(
+      toSpokenText('Overdue\nPay DEWA and Salik · Overdue\nPay Etisalat · Overdue\nWalk · Habit'),
+      "You've got 2 things overdue. Pay DEWA and Salik and Pay Etisalat are overdue. You also still need to complete your walk for the day."
+    );
+    assert.equal(
+      toSpokenText('Today\nRead 10 pages · Habit\nWalk · Habit'),
+      'You still need to complete read 10 pages and your walk for the day.'
+    );
+    // Done habits stay in the done list (no "still need to complete").
+    const done = toSpokenText('Done today\nWalk · Habit\nPay DEWA');
+    assert.match(done, /^You've done 2 things today\./);
+    assert.doesNotMatch(done, /still need/);
   });
 
   it('uses "1 thing" and "There is 1 more"', () => {
@@ -79,7 +94,7 @@ describe('toSpokenText', () => {
   it('sums several "+N more" lines and ignores them in the count', () => {
     assert.equal(
       toSpokenText('Today\nA · Habit\n+1 more\n+2 more'),
-      "You've got 1 thing today. A is a habit. There are 3 more on screen."
+      "You still need to complete your a for the day. There are 3 more on screen."
     );
   });
 

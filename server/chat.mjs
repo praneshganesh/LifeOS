@@ -1250,7 +1250,10 @@ const server = createServer(async (req, res) => {
     authedUserId = user.userId;
   }
 
-  const apiKey = process.env.OPENAI_API_KEY;
+  // Trimmed: a secret pasted with a trailing newline works with fetch (which
+  // strips header whitespace) but makes the realtime WebSocket refuse the
+  // Authorization header.
+  const apiKey = process.env.OPENAI_API_KEY?.trim();
   if (!apiKey) {
     json(req, res, 500, {
       error: 'OPENAI_API_KEY is not set on the chat API server',
