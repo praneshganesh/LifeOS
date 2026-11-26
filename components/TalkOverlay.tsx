@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Keyboard,
   Modal,
   Platform,
@@ -15,6 +14,7 @@ import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import Animated, {
   Easing,
+  type SharedValue,
   cancelAnimation,
   useAnimatedStyle,
   useSharedValue,
@@ -37,6 +37,7 @@ import {
 import {
   TALK_REGIONAL_HINTS,
   buildTalkVocabulary,
+  thinkingLabel,
   toSpokenText,
 } from '@/lib/voice/talkVoiceCore';
 import { realtimeTalkAvailable } from '@/lib/voice/realtime/availability';
@@ -182,30 +183,77 @@ function ListeningAura({
   );
 }
 
-/** Soft listening orb. Color comes from the theme gradient, and the disc turns. */
+function ThinkingDot({ t, offset }: { t: SharedValue<number>; offset: number }) {
+  const style = useAnimatedStyle(() => {
+    // Each dot rises and brightens for part of the cycle, one after another.
+    const phase = (t.value + 1 - offset) % 1;
+    const lift = phase < 0.4 ? Math.sin((phase / 0.4) * Math.PI) : 0;
+    return {
+      transform: [{ translateY: -7 * lift }, { scale: 1 + 0.25 * lift }],
+      opacity: 0.55 + 0.45 * lift,
+    };
+  });
+  return <Animated.View style={[styles.dot, style]} />;
+}
+
+/** Three soft dots that bounce in turn: "working on it", not a loading spinner. */
+function ThinkingDots() {
+  const t = useSharedValue(0);
+  useEffect(() => {
+    t.value = withRepeat(withTiming(1, { duration: 1100, easing: Easing.linear }), -1, false);
+    return () => cancelAnimation(t);
+  }, [t]);
+  return (
+    <View style={styles.dotsRow}>
+      <ThinkingDot t={t} offset={0} />
+      <ThinkingDot t={t} offset={0.18} />
+      <ThinkingDot t={t} offset={0.36} />
+    </View>
+  );
+}
+
+/** Soft glow behind the orb that swells with the voice (yours, or Saavi's). */
+function VoiceHalo({ level }: { level: SharedValue<number> }) {
+  const style = useAnimatedStyle(() => ({
+    transform: [{ scale: 0.95 + level.value * 0.5 }],
+    opacity: 0.12 + level.value * 0.4,
+  }));
+  return <Animated.View pointerEvents="none" style={[styles.voiceHalo, style]} />;
+}
+
+/**
+ * Soft listening orb. Color comes from the theme gradient, and the disc turns.
+ * `level` (0..1) is the live loudness of whoever is talking: the orb swells
+ * with it, so it visibly hears you and visibly speaks. While working it swirls
+ * faster and shows bouncing dots instead of a spinner.
+ */
 function AnimatedListeningOrb({
   busy,
   live,
   speaking = false,
+  level,
 }: {
   busy: boolean;
   live: boolean;
-  /** Realtime: the assistant's voice is playing. A deeper, quicker breath. */
+  /** The assistant's voice is playing. A deeper, quicker breath. */
   speaking?: boolean;
+  level: SharedValue<number>;
 }) {
   const { colors } = useTheme();
   const spin = useSharedValue(0);
   const breathe = useSharedValue(0);
+  const big = live || busy;
 
   useEffect(() => {
+    spin.value = 0;
     spin.value = withRepeat(
-      withTiming(1, { duration: live ? 9000 : 7000, easing: Easing.linear }),
+      withTiming(1, { duration: busy ? 2400 : live ? 9000 : 7000, easing: Easing.linear }),
       -1,
       false
     );
     breathe.value = withRepeat(
       withTiming(1, {
-        duration: speaking ? 900 : live ? 2200 : 1600,
+        duration: busy ? 1200 : speaking ? 900 : live ? 2200 : 1600,
         easing: Easing.inOut(Easing.ease),
       }),
       -1,
@@ -215,22 +263,29 @@ function AnimatedListeningOrb({
       cancelAnimation(spin);
       cancelAnimation(breathe);
     };
-  }, [breathe, live, speaking, spin]);
+  }, [breathe, busy, live, speaking, spin]);
 
   const spinStyle = useAnimatedStyle(() => ({
     transform: [{ rotate: `${spin.value * 360}deg` }],
   }));
 
   const breatheStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: 1 + breathe.value * (speaking ? 0.12 : live ? 0.08 : 0.04) }],
+    transform: [
+      {
+        scale:
+          1 +
+          breathe.value * (busy ? 0.05 : speaking ? 0.06 : live ? 0.04 : 0.04) +
+          level.value * 0.18,
+      },
+    ],
   }));
 
   return (
-    <Animated.View style={[styles.orbClip, live && styles.orbClipLive, breatheStyle]}>
+    <Animated.View style={[styles.orbClip, big && styles.orbClipLive, breatheStyle]}>
       <Animated.View style={[styles.gradientSpin, spinStyle]}>
         <LinearGradient
           colors={
-            live
+            big
               ? [colors.listenGradient[0], colors.listenGradient[2], colors.listenGradient[1], colors.listenGradient[0]]
               : [...colors.listenGradient]
           }
@@ -245,11 +300,7 @@ function AnimatedListeningOrb({
         pointerEvents="none"
       />
       <View style={styles.orbFace} pointerEvents="none">
-        {busy ? (
-          <ActivityIndicator color="#FFFFFF" />
-        ) : live ? null : (
-          <Mic size={30} color="#FFFFFF" strokeWidth={2} />
-        )}
+        {busy ? <ThinkingDots /> : live ? null : <Mic size={30} color="#FFFFFF" strokeWidth={2} />}
       </View>
     </Animated.View>
   );
@@ -385,6 +436,10 @@ export function TalkOrb() {
   const [error, setError] = useState('');
   const [apiDown, setApiDown] = useState(false);
   const [speakReplies, setSpeakReplies] = useState(true);
+  /** "Checking what's due…": what the current turn is doing, under the orb. */
+  const [thinkingHint, setThinkingHint] = useState('');
+  /** Live loudness (0..1) of whoever is talking. Drives the orb and its halo. */
+  const voiceLevel = useSharedValue(0);
   /**
    * Which voice engine this Talk session uses. Realtime when the build has
    * WebRTC; the relay pipeline (on-device recognition + /chat + /speak) when it
@@ -535,6 +590,8 @@ export function TalkOrb() {
       contextualStrings: buildTalkVocabulary([talkVocabularyRef.current, TALK_REGIONAL_HINTS], 100),
       // Same audio goes to server transcription; Apple text is live preview + fallback.
       recordingOptions: TALK_RECORDING_OPTIONS,
+      // Mic loudness for the orb, so it visibly hears you.
+      volumeChangeEventOptions: { enabled: true, intervalMillis: 100 },
     }),
     []
   );
@@ -1012,6 +1069,8 @@ export function TalkOrb() {
       stopRecognition();
 
       setError('');
+      // Apple's text is only a guess at this point, but good enough to say what kind of work this is.
+      setThinkingHint(thinkingLabel(text));
       // Drop the previous answer. Leaving it up makes the next sentence look answered.
       setReply('');
       setHeard('');
@@ -1033,6 +1092,7 @@ export function TalkOrb() {
         discardTalkAudio(resetTurnAudio());
       }
       setHeard(text);
+      setThinkingHint(thinkingLabel(text));
 
       const turn = await runTalkTurn(text);
       if (turn.cancelled) return;
@@ -1144,6 +1204,13 @@ export function TalkOrb() {
     }
   }, [recognitionOptions]);
   continueListenRef.current = continueListen;
+
+  // Apple reports -2..10; below 0 is silence.
+  useSpeechRecognitionEvent('volumechange', (event) => {
+    if (phaseRef.current !== 'listening') return;
+    const v = Math.min(1, Math.max(0, (event?.value ?? 0) / 10));
+    voiceLevel.value = withTiming(v, { duration: 100 });
+  });
 
   useSpeechRecognitionEvent('audiostart', (event) => {
     if (!event?.uri) return;
@@ -1288,6 +1355,7 @@ export function TalkOrb() {
       if (!request) return { error: 'empty request' };
 
       setError('');
+      setThinkingHint(thinkingLabel(request));
       const turn = await runTalkTurn(request);
       if (turn.cancelled) return { error: 'Talk was closed' };
       if (turn.error) {
@@ -1340,6 +1408,17 @@ export function TalkOrb() {
     setRealtimeWanted(false);
   }, [clearAfterSpeech]);
 
+  const rtSpeakingRef = useRef(false);
+  /** WebRTC levels are linear amplitude: speech sits around 0.02–0.3, so lift the low end. */
+  const onRealtimeAudioLevels = useCallback(
+    (mic: number, remote: number) => {
+      const raw = rtSpeakingRef.current ? remote : mic;
+      const v = Math.min(1, Math.sqrt(Math.max(0, raw)) * 1.6);
+      voiceLevel.value = withTiming(v, { duration: 110 });
+    },
+    [voiceLevel]
+  );
+
   const realtime = useRealtimeTalk({
     enabled: open && engine === 'realtime' && realtimeWanted,
     vocabulary: talkVocabulary,
@@ -1347,8 +1426,10 @@ export function TalkOrb() {
     onFallback: onRealtimeFallback,
     onEnded: onRealtimeEnded,
     speakReplies,
+    onAudioLevels: onRealtimeAudioLevels,
   });
   hangUpRef.current = realtime.hangUp;
+  rtSpeakingRef.current = realtime.state.phase === 'speaking';
   const rtState = realtime.state;
   const realtimeLive = engine === 'realtime' && realtimeWanted;
 
@@ -1504,6 +1585,21 @@ export function TalkOrb() {
     if (phase === 'reply') shownReply = reply;
   }
   const micMuted = realtimeLive && realtime.micMuted;
+  // Under the orb while a turn runs: what it's doing, not a spinner.
+  const shownHint = orbBusy
+    ? thinkingHint ||
+      (realtimeLive && rtPhase === 'thinking' && rtState.userText ? thinkingLabel(rtState.userText) : '')
+    : '';
+
+  // A finished turn's hint must not show up on the next one.
+  useEffect(() => {
+    if (!orbBusy) setThinkingHint('');
+  }, [orbBusy]);
+
+  // Nobody is talking to the orb: let it settle.
+  useEffect(() => {
+    if (!orbLive) voiceLevel.value = withTiming(0, { duration: 250 });
+  }, [orbLive, voiceLevel]);
 
   return (
     <Modal
@@ -1580,6 +1676,7 @@ export function TalkOrb() {
             </View>
 
             <View style={styles.orbWrap}>
+              {orbLive ? <VoiceHalo level={voiceLevel} /> : null}
               <ListeningAura active={auraActive} fast={auraFast} />
               <Pressable
                 onPress={onOrbPress}
@@ -1588,12 +1685,18 @@ export function TalkOrb() {
                   engine === 'relay' && phase === 'listening' ? 'Send what you said' : 'Talk'
                 }
               >
-                <AnimatedListeningOrb busy={orbBusy} live={orbLive} speaking={orbSpeaking} />
+                <AnimatedListeningOrb
+                  busy={orbBusy}
+                  live={orbLive}
+                  speaking={orbSpeaking}
+                  level={voiceLevel}
+                />
               </Pressable>
             </View>
 
             <View style={styles.replySlot}>
               {shownReply ? <TalkReply text={shownReply} /> : null}
+              {!shownReply && shownHint ? <Text style={styles.thinkingHint}>{shownHint}</Text> : null}
               {error ? <Text style={styles.error}>{error}</Text> : null}
               {notice ? <Text style={styles.notice}>{notice}</Text> : null}
             </View>
@@ -2010,6 +2113,32 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFill,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  dotsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+  },
+  dot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: '#FFFFFF',
+  },
+  voiceHalo: {
+    position: 'absolute',
+    width: 200,
+    height: 200,
+    borderRadius: 100,
+    backgroundColor: 'rgba(150,180,255,0.55)',
+  },
+  thinkingHint: {
+    fontFamily: fonts.sans,
+    fontSize: 15,
+    lineHeight: 21,
+    color: 'rgba(255,255,255,0.62)',
+    textAlign: 'center',
+    marginTop: 4,
   },
   bottomBar: {
     position: 'absolute',

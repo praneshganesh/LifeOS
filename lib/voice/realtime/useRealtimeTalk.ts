@@ -33,6 +33,8 @@ export type UseRealtimeTalkOptions = {
   onEnded: () => void;
   /** Spoken replies on or off (off = text only). */
   speakReplies: boolean;
+  /** Called ~8 times a second during a live call with mic and assistant loudness (0..1). */
+  onAudioLevels?: (mic: number, remote: number) => void;
 };
 
 /** 45 s with nobody talking ends the call. */
@@ -87,6 +89,8 @@ export function useRealtimeTalk(options: UseRealtimeTalkOptions) {
   onFallbackRef.current = options.onFallback;
   const onEndedRef = useRef(options.onEnded);
   onEndedRef.current = options.onEnded;
+  const onAudioLevelsRef = useRef(options.onAudioLevels);
+  onAudioLevelsRef.current = options.onAudioLevels;
 
   const emit = useCallback((evt: RtEvent) => dispatch({ evt, now: Date.now() }), []);
 
@@ -245,6 +249,29 @@ export function useRealtimeTalk(options: UseRealtimeTalkOptions) {
       session: { type: 'realtime', output_modalities: [want] },
     });
   }, [ready, speakReplies]);
+
+  // ── Audio levels for the orb ──────────────────────────────────────────
+  useEffect(() => {
+    if (!ready) return;
+    let inFlight = false;
+    const timer = setInterval(() => {
+      const call = callRef.current;
+      if (!call || inFlight || !onAudioLevelsRef.current) return;
+      inFlight = true;
+      void call
+        .getAudioLevels()
+        .then(({ mic, remote }) => {
+          if (callRef.current === call) onAudioLevelsRef.current?.(mic, remote);
+        })
+        .finally(() => {
+          inFlight = false;
+        });
+    }, 120);
+    return () => {
+      clearInterval(timer);
+      onAudioLevelsRef.current?.(0, 0);
+    };
+  }, [ready]);
 
   // ── Mic mute ──────────────────────────────────────────────────────────
   useEffect(() => {

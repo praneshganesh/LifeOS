@@ -269,3 +269,33 @@ export const TALK_REGIONAL_HINTS = [
   'Careem', 'Talabat', 'Noon', 'Carrefour', 'Lulu', 'Spinneys', 'Tabby', 'Tamara',
   'dirhams', 'AED',
 ];
+
+/**
+ * A short "what I'm doing" line for the orb while a turn runs, so the wait
+ * reads as work being done ("Checking what's due…") rather than a spinner.
+ * Keyword-based and deliberately vague: it must never sound wrong.
+ */
+export function thinkingLabel(text: string): string {
+  const t = (typeof text === 'string' ? text : '').toLowerCase().trim();
+  if (!t) return 'One moment…';
+  const question =
+    /\?$/.test(t) ||
+    /^(what|when|whats|what's|how|do|does|did|is|are|am|which|who|where|have|has|any|show me|tell me|list)\b/.test(t);
+  if (/\b(delete|remove|cancel|get rid of)\b/.test(t)) return 'Removing that…';
+  if (/^(open|show|go to|take me)\b/.test(t) && !/\bwhat\b/.test(t)) return 'Opening that…';
+  if (question) {
+    if (/\b(due|overdue|bills?|pay|renew\w*|expir\w*|today|tomorrow|this week|coming up|agenda)\b/.test(t)) {
+      return "Checking what's due…";
+    }
+    if (/\b(spent|spend|spending|expenses?|cost)\b/.test(t)) return 'Adding up your spending…';
+    if (/\b(class|classes|lessons?|sessions?)\b/.test(t)) return 'Checking your classes…';
+    if (/\b(habits?|streaks?)\b/.test(t)) return 'Checking your habits…';
+    if (/\b(subscriptions?)\b/.test(t)) return 'Checking your subscriptions…';
+    return 'Looking that up…';
+  }
+  if (/\bremind\b/.test(t)) return 'Setting your reminder…';
+  if (/\b(spent|paid|bought|expense)\b/.test(t)) return 'Adding your expense…';
+  if (/\b(subscri\w*)\b/.test(t)) return 'Adding your subscription…';
+  if (/\b(did|done|finished|completed|went to|attended)\b/.test(t)) return 'Logging that…';
+  return 'On it…';
+}

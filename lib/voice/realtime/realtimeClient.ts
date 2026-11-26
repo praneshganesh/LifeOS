@@ -28,6 +28,11 @@ export type RealtimeCall = {
   send: (evt: object) => void;
   /** Mute / unmute the local mic track. */
   setMicEnabled: (on: boolean) => void;
+  /**
+   * Current loudness, 0..1, of the user's mic and of the assistant's voice,
+   * from WebRTC stats. Zeros if the stats don't carry levels.
+   */
+  getAudioLevels: () => Promise<{ mic: number; remote: number }>;
   /** Idempotent. */
   close: () => void;
 };
@@ -80,6 +85,7 @@ type PeerLike = {
   createOffer: () => Promise<{ type: string; sdp?: string }>;
   setLocalDescription: (desc: { type: string; sdp?: string }) => Promise<void>;
   setRemoteDescription: (desc: { type: 'answer'; sdp: string }) => Promise<void>;
+  getStats: () => Promise<{ forEach: (cb: (report: any) => void) => void }>;
   addEventListener: (type: string, cb: Listener) => void;
   removeEventListener: (type: string, cb: Listener) => void;
   close: () => void;
@@ -370,6 +376,21 @@ export async function startRealtimeCall(opts: {
       },
       setMicEnabled: (on) => {
         if (audioTrack) audioTrack.enabled = on;
+      },
+      getAudioLevels: async () => {
+        const levels = { mic: 0, remote: 0 };
+        if (finished) return levels;
+        try {
+          const stats = await peer.getStats();
+          stats.forEach((r) => {
+            if (!r || r.kind !== 'audio' || typeof r.audioLevel !== 'number') return;
+            if (r.type === 'media-source') levels.mic = Math.max(levels.mic, r.audioLevel);
+            else if (r.type === 'inbound-rtp') levels.remote = Math.max(levels.remote, r.audioLevel);
+          });
+        } catch {
+          /* closing, or stats not available */
+        }
+        return levels;
       },
       close: () => finish('local'),
     };

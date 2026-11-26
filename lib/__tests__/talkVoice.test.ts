@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildTalkVocabulary, pickBestVoice, siblingApiUrl, toSpokenText } from '../voice/talkVoiceCore';
+import { buildTalkVocabulary, pickBestVoice, siblingApiUrl, thinkingLabel, toSpokenText } from '../voice/talkVoiceCore';
 
 describe('Talk vocabulary', () => {
   it('collects user names in priority order without junk or dupes', () => {
@@ -180,5 +180,26 @@ describe('pickBestVoice', () => {
 
   it('returns null when only stock/novelty voices exist (OS default)', () => {
     assert.equal(pickBestVoice(voices.slice(0, 2)), null);
+  });
+});
+
+describe('thinkingLabel', () => {
+  it('names the work for common questions', () => {
+    assert.equal(thinkingLabel('When do I have to pay Etisalat?'), "Checking what's due…");
+    assert.equal(thinkingLabel("what's overdue"), "Checking what's due…");
+    assert.equal(thinkingLabel('How much did I spend on groceries this month?'), 'Adding up your spending…');
+    assert.equal(thinkingLabel('How many classes are left for Saara?'), 'Checking your classes…');
+    assert.equal(thinkingLabel('What is the wifi password'), 'Looking that up…');
+  });
+  it('names the work for changes', () => {
+    assert.equal(thinkingLabel('Remind me to pay DEWA on Friday'), 'Setting your reminder…');
+    assert.equal(thinkingLabel('I spent 45 dirhams at Carrefour'), 'Adding your expense…');
+    assert.equal(thinkingLabel('Delete the Salik reminder'), 'Removing that…');
+    assert.equal(thinkingLabel('Open my Netflix subscription'), 'Opening that…');
+    assert.equal(thinkingLabel('I finished my walk'), 'Logging that…');
+  });
+  it('falls back gently', () => {
+    assert.equal(thinkingLabel(''), 'One moment…');
+    assert.equal(thinkingLabel('Saara likes swimming'), 'On it…');
   });
 });
