@@ -2,7 +2,7 @@
   "expo": {
     "name": "Saavi",
     "slug": "life-os",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "saavi",
@@ -39,6 +39,9 @@
         "android.permission.SCHEDULE_EXACT_ALARM",
         "android.permission.RECEIVE_BOOT_COMPLETED",
         "android.permission.VIBRATE"
+      ],
+      "blockedPermissions": [
+        "android.permission.SYSTEM_ALERT_WINDOW"
       ]
     },
     "web": {
@@ -104,7 +107,8 @@
           "microphonePermission": "Saavi needs the microphone so you can add things by talking.",
           "enableBackgroundPlayback": false
         }
-      ]
+      ],
+      "@config-plugins/react-native-webrtc"
     ],
     "experiments": {
       "typedRoutes": true
