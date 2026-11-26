@@ -40,13 +40,21 @@ export type RealtimeCall = {
 export class RealtimeUnavailableError extends Error {
   fallback: boolean;
   status?: number;
+  /** The server's reason code, e.g. 'voice_budget_used' or 'voice_not_in_plan' on a 429. */
+  code?: string;
 
-  constructor({ fallback = true, status, message }: { fallback?: boolean; status?: number; message: string }) {
+  constructor({
+    fallback = true,
+    status,
+    code,
+    message,
+  }: { fallback?: boolean; status?: number; code?: string; message: string }) {
     super(message);
     Object.setPrototypeOf(this, RealtimeUnavailableError.prototype);
     this.name = 'RealtimeUnavailableError';
     this.fallback = fallback;
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -102,7 +110,10 @@ const POST_TIMEOUT_MS = 8000;
 const CONNECT_TIMEOUT_MS = 8000;
 const DISCONNECT_GRACE_MS = 3000;
 
-function unavailable(message: string, opts: { fallback?: boolean; status?: number } = {}) {
+function unavailable(
+  message: string,
+  opts: { fallback?: boolean; status?: number; code?: string } = {}
+) {
   return new RealtimeUnavailableError({ message, ...opts });
 }
 
@@ -147,6 +158,7 @@ async function postOffer(body: object): Promise<{ sdp: string; callId: string }>
       sdp?: string;
       callId?: string;
       error?: string;
+      code?: string;
       fallback?: boolean;
     } | null;
     if (!res.ok) {
@@ -154,6 +166,7 @@ async function postOffer(body: object): Promise<{ sdp: string; callId: string }>
         // The server marks every failure fallback: true. Default to it anyway.
         fallback: data?.fallback !== false,
         status: res.status,
+        code: typeof data?.code === 'string' ? data.code : undefined,
       });
     }
     if (!data?.sdp || !data.callId) throw unavailable('Voice server sent no answer', { status: res.status });

@@ -40,7 +40,7 @@ import {
   revenueCatConfigured,
   webhookAuthorized,
 } from './revenuecat.mjs';
-import { MAX_REALTIME_BODY_BYTES, handleRealtimeCall } from './realtime.mjs';
+import { MAX_REALTIME_BODY_BYTES, endAllSidebands, handleRealtimeCall } from './realtime.mjs';
 
 const PORT = Number(process.env.PORT || process.env.CHAT_API_PORT || 8787);
 const MODEL = process.env.OPENAI_MODEL || 'gpt-4o-mini';
@@ -1675,4 +1675,30 @@ if (isDirectRun) {
       console.warn('Warning: OPENAI_API_KEY is missing. Requests will fail.');
     }
   });
+
+  // Deploys and restarts: Fly sends SIGINT (its default kill_signal), Docker
+  // and most hosts SIGTERM. Stop taking requests, then save the usage of every
+  // live Realtime call and hang it up, so no call keeps running unmetered.
+  // Bounded so a slow Supabase or OpenAI can't block the restart (fly.toml
+  // kill_timeout is longer than this).
+  let shuttingDown = false;
+  const onShutdownSignal = (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[Server] ${signal}: ending live realtime calls`);
+    server.close();
+    const giveUp = new Promise((resolve) => setTimeout(() => resolve('timeout'), 8_000));
+    Promise.race([endAllSidebands(), giveUp])
+      .then((out) => {
+        console.log(
+          out === 'timeout'
+            ? '[Server] gave up waiting for realtime calls to end'
+            : `[Server] ended ${out} realtime call(s)`
+        );
+      })
+      .catch((err) => console.warn('[Server] shutdown failed', err?.message || err))
+      .finally(() => process.exit(0));
+  };
+  process.on('SIGTERM', onShutdownSignal);
+  process.on('SIGINT', onShutdownSignal);
 }

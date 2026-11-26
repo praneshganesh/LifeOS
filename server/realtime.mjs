@@ -358,6 +358,16 @@ export function activeSidebandCount() {
   return activeSidebands.size;
 }
 
+/**
+ * End every live call on this machine: flush its usage to Supabase and hang it
+ * up. Called on SIGTERM / SIGINT so a deploy doesn't leave calls running unmetered.
+ */
+export async function endAllSidebands() {
+  const live = [...activeSidebands.values()];
+  await Promise.all(live.map((s) => s.terminate().catch(() => undefined)));
+  return live.length;
+}
+
 const realTimers = {
   setTimeout: (fn, ms) => setTimeout(fn, ms),
   clearTimeout: (t) => clearTimeout(t),
@@ -516,7 +526,7 @@ export function attachSideband({
   };
 
   /** End the call itself. Usually a no-op: the phone has already hung up. */
-  const endCall = () => {
+  const endCall = () =>
     Promise.resolve()
       .then(() => hangup(callId))
       .then((out) => {
@@ -528,9 +538,9 @@ export function attachSideband({
       .catch((err) => {
         warn('[Realtime] hang-up failed', { callId, message: err?.message || String(err) });
       });
-  };
 
-  const finalize = async () => {
+  /** `immediate`: the server is going down, so hang up now and wait for it (no goodbye grace). */
+  const finalize = async ({ immediate = false } = {}) => {
     if (ended) return;
     ended = true;
     timers.clearInterval(tickTimer);
@@ -540,10 +550,12 @@ export function attachSideband({
     // Without this socket the call can't be metered or capped, so it must not
     // go on: end it on OpenAI's side. After a goodbye, give the phone time to
     // play it and hang up on its own first.
-    if (goodbyeSent) timers.setTimeout(endCall, HANGUP_AFTER_GOODBYE_MS);
-    else endCall();
+    let hangingUp = null;
+    if (goodbyeSent && !immediate) timers.setTimeout(endCall, HANGUP_AFTER_GOODBYE_MS);
+    else hangingUp = endCall();
     meterFallback();
     await flush();
+    if (immediate) await hangingUp;
     activeSidebands.delete(callId);
     const summary = {
       callId,
@@ -650,11 +662,26 @@ export function attachSideband({
   }, tickMs);
   maxTimer = timers.setTimeout(() => shutdown('max_duration'), maxSessionMs);
 
-  activeSidebands.set(callId, { userId, shutdown });
+  /**
+   * The machine is shutting down (deploy / restart): save what this call has
+   * spent and end it on OpenAI's side now, since nothing will meter it after
+   * this process exits. Resolves when both are done. Never rejects.
+   */
+  const terminate = () => {
+    if (ended) return Promise.resolve();
+    if (!shutdownReason) shutdownReason = 'server_shutdown';
+    clearTimeout_(retryTimer);
+    const done = finalize({ immediate: true });
+    closeSocket();
+    return done;
+  };
+
+  activeSidebands.set(callId, { userId, shutdown, terminate });
   connect();
 
   return {
     shutdown,
+    terminate,
     stats: () => ({ spentMicros, flushedMicros, turns, shutdownReason, ended }),
   };
 }
@@ -724,9 +751,18 @@ export async function handleRealtimeCall({
     return { status: 502, body: { error: 'Could not check voice allowance', fallback: true } };
   }
   if (!(voiceAllowance.remainingMicros >= MIN_REMAINING_MICROS)) {
+    // `code` lets the phone tell a used-up day (worth a "resets tomorrow"
+    // notice) from a plan with no voice time at all (trial ended), and both
+    // from the request rate limiter's own 429, which has no code.
+    const noPlan = !(voiceAllowance.limitMicros > 0);
     return {
       status: 429,
-      body: { error: 'Voice time used up for today', fallback: true, voiceAllowance },
+      body: {
+        error: noPlan ? 'Natural voice is not on this plan' : 'Voice time used up for today',
+        code: noPlan ? 'voice_not_in_plan' : 'voice_budget_used',
+        fallback: true,
+        voiceAllowance,
+      },
     };
   }
 

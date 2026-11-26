@@ -7,6 +7,8 @@
 
 app = "saavi-chat-pranesh"
 primary_region = "sin"
+# On deploy the server flushes and hangs up live Realtime calls (up to 8 s).
+kill_timeout = "12s"
 
 [build]
   dockerfile = "Dockerfile"

@@ -1314,16 +1314,21 @@ export function TalkOrb() {
 
   /** Realtime can't be used right now: carry on with the relay pipeline. */
   const onRealtimeFallback = useCallback(
-    (reason: string, status?: number) => {
-      console.log('[Talk] realtime unavailable, using relay', { reason, status });
+    (reason: string, status?: number, code?: string) => {
+      console.log('[Talk] realtime unavailable, using relay', { reason, status, code });
       // Also reached when a live call is cut just after it started.
       clearAfterSpeech();
       realtimeFallbackForSession.current = true;
       setRealtimeWanted(false);
       setEngine('relay');
-      // 503 is the server's own switch (off, or not enabled for this account): nothing to tell the user.
-      if (status === 429) showNotice('Natural voice resets tomorrow');
-      else if (status !== 503) showNotice('Using standard voice for now');
+      // Silent: 503 is the server's own switch (off, or not enabled for this
+      // account), and 'voice_not_in_plan' means no voice time at all (trial
+      // ended), where "resets tomorrow" isn't true. A 429 without a code is the
+      // request rate limiter, a passing glitch like any other.
+      if (code === 'voice_budget_used') showNotice('Natural voice resets tomorrow');
+      else if (status !== 503 && code !== 'voice_not_in_plan') {
+        showNotice('Using standard voice for now');
+      }
       if (sessionActiveRef.current && openRef.current) void startListenRef.current();
     },
     [clearAfterSpeech, showNotice]

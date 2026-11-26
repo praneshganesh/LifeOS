@@ -24,8 +24,11 @@ export type UseRealtimeTalkOptions = {
   vocabulary: string[];
   /** Run a tool the model called. Never throws into the loop: errors become tool output. */
   runTool: (name: string, args: any) => Promise<ToolResult>;
-  /** Realtime can't be used: switch to the relay pipeline. `status` is the server's HTTP status when it answered. */
-  onFallback: (reason: string, status?: number) => void;
+  /**
+   * Realtime can't be used: switch to the relay pipeline. `status` is the
+   * server's HTTP status when it answered, `code` its reason code if it gave one.
+   */
+  onFallback: (reason: string, status?: number, code?: string) => void;
   /** The call ended (hang up, idle, server stop, connection lost). Called once per call. */
   onEnded: () => void;
   /** Spoken replies on or off (off = text only). */
@@ -165,7 +168,11 @@ export function useRealtimeTalk(options: UseRealtimeTalkOptions) {
         endedRef.current = true;
         emit({ type: 'local.closed' });
         const unavailable = err instanceof RealtimeUnavailableError ? err : null;
-        onFallbackRef.current(unavailable?.message || 'Voice could not start', unavailable?.status);
+        onFallbackRef.current(
+          unavailable?.message || 'Voice could not start',
+          unavailable?.status,
+          unavailable?.code
+        );
       }
     })();
 

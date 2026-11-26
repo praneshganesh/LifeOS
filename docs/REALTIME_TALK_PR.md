@@ -94,8 +94,8 @@ App: `EXPO_PUBLIC_TALK_REALTIME=0` turns Realtime off for that build (optional).
 ## Open risks (not changed, for the owner to decide)
 
 1. **No "call ended" signal from the phone.** If OpenAI keeps the sideband open after the phone leaves, it stays open until the 10-minute limit and then asks for a goodbye nobody hears (a small cost, charged to the user's budget). Also applies when Talk is closed while a call is still connecting. A small `POST /realtime/end` from the phone would fix it.
-2. **Deploys cut the sidebands.** A `fly deploy` restarts the machine: up to 15 s of unflushed usage is lost and live calls continue unmetered until the phone hangs up or idles out. A SIGTERM handler that flushes and ends live calls would cover it. Until then, deploy at quiet times.
-3. **"Natural voice resets tomorrow" on every 429.** This follows the spec, but it is also shown to an account with no voice allowance (trial ended) and on a rate-limit 429, where it isn't true.
+2. ~~**Deploys cut the sidebands.**~~ Fixed: on SIGINT/SIGTERM the server stops taking requests, flushes every live call's usage and hangs it up (bounded at 8 s; `kill_timeout = "12s"` in `fly.toml`). A deploy still ends live calls, so prefer quiet times.
+3. ~~**"Natural voice resets tomorrow" on every 429.**~~ Fixed: the 429 carries `code: 'voice_budget_used'` or `'voice_not_in_plan'`. Only the first shows "resets tomorrow"; no plan is silent; the rate limiter's 429 (no code) shows "Using standard voice for now".
 4. **Budget stop during a tool call.** If the budget runs out on the response that calls `saavi`, the change is still applied on the phone, but the user hears "voice time is used up" instead of the confirmation.
 
 ## Notes and small deviations from the spec

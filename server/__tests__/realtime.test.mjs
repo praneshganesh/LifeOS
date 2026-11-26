@@ -10,6 +10,7 @@ import {
   TOOLS,
   activeSidebandCount,
   attachSideband,
+  endAllSidebands,
   buildInstructions,
   buildRealtimeSession,
   createRealtimeCall,
@@ -981,6 +982,34 @@ describe('attachSideband', () => {
       { type: 'session.update', session: { type: 'realtime', tools, tool_choice: 'auto' } },
     ]);
   });
+
+  describe('server shutdown (endAllSidebands)', () => {
+    it('flushes usage and hangs up every live call at once, even after a goodbye', async () => {
+      const a = harness({ callId: 'rtc_term_a' });
+      a.ws.open();
+      a.ws.receive(doneWithUsage());
+      // Mid-goodbye: normally the hang-up waits 10 s for the phone.
+      a.sideband.shutdown('budget');
+      const n = await endAllSidebands();
+      assert.ok(n >= 1);
+      assert.deepEqual(a.hungUp, ['rtc_term_a']);
+      assert.equal(a.recorded.reduce((sum, [, m]) => sum + m, 0), usageToMicros(USAGE_8426));
+      assert.equal(a.sideband.stats().ended, true);
+      assert.equal(a.ended.length, 1);
+      assert.equal(a.clock.pending(), 0, 'no timers left behind');
+    });
+
+    it('marks the reason and is a no-op for calls that already ended', async () => {
+      const h = harness({ callId: 'rtc_term_b' });
+      h.ws.open();
+      await h.sideband.terminate();
+      assert.equal(h.ended[0].reason, 'server_shutdown');
+      await h.sideband.terminate();
+      await endAllSidebands();
+      assert.equal(h.ended.length, 1);
+      assert.deepEqual(h.hungUp, ['rtc_term_b']);
+    });
+  });
 });
 
 // ── POST /realtime/call (route logic) ─────────────────────────────────────
@@ -1101,10 +1130,19 @@ describe('handleRealtimeCall', () => {
     assert.equal(out.status, 429);
     assert.deepEqual(out.body, {
       error: 'Voice time used up for today',
+      code: 'voice_budget_used',
       fallback: true,
       voiceAllowance: low,
     });
     assert.equal(calls.create.length, 0, 'no OpenAI call is made');
+
+    const noPlan = { ...ALLOWANCE, limitMicros: 0, usedMicros: 0, remainingMicros: 0, ok: false };
+    const none = await route({ REALTIME_ENABLED: '1' }, { sdp: OFFER }, {
+      rpcVoiceAllowance: async () => noPlan,
+    });
+    assert.equal(none.out.status, 429);
+    assert.equal(none.out.body.code, 'voice_not_in_plan');
+    assert.equal(none.out.body.fallback, true);
 
     const exact = { ...ALLOWANCE, remainingMicros: 2_000 };
     const ok = await route({ REALTIME_ENABLED: '1' }, { sdp: OFFER }, {
