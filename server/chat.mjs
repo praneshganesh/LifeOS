@@ -40,6 +40,7 @@ import {
   revenueCatConfigured,
   webhookAuthorized,
 } from './revenuecat.mjs';
+import { MAX_REALTIME_BODY_BYTES, handleRealtimeCall } from './realtime.mjs';
 
 const PORT = Number(process.env.PORT || process.env.CHAT_API_PORT || 8787);
 const MODEL = process.env.OPENAI_MODEL || 'gpt-4o-mini';
@@ -68,7 +69,7 @@ const voiceLimiter = createLimiter({
   rpm: Number(process.env.CHAT_API_VOICE_RPM || 60),
   daily: Number(process.env.CHAT_API_VOICE_DAILY_MAX || 500),
 });
-const VOICE_PATHS = new Set(['/transcribe', '/speak']);
+const VOICE_PATHS = new Set(['/transcribe', '/speak', '/realtime/call']);
 
 let sessionSpendUsd = 0;
 let sessionCalls = 0;
@@ -1224,6 +1225,7 @@ const server = createServer(async (req, res) => {
   }
 
   let aiAllowance = null;
+  let authedUserId = null;
   if (sb) {
     if (!auth.accessToken) {
       json(req, res, 401, {
@@ -1237,6 +1239,7 @@ const server = createServer(async (req, res) => {
       json(req, res, 401, { error: user.error || 'Invalid session' });
       return;
     }
+    authedUserId = user.userId;
   }
 
   const apiKey = process.env.OPENAI_API_KEY;
@@ -1244,6 +1247,21 @@ const server = createServer(async (req, res) => {
     json(req, res, 500, {
       error: 'OPENAI_API_KEY is not set on the chat API server',
     });
+    return;
+  }
+
+  // ── Realtime Talk: SDP exchange + sideband metering (server/realtime.mjs) ──
+  // Not an AI turn: each `saavi` tool call on the phone hits /chat, which is
+  // metered. The voice itself is metered in micro-USD by the sideband.
+  if (path === '/realtime/call') {
+    const out = await handleRealtimeCall({
+      userId: authedUserId,
+      accessToken: auth.accessToken,
+      sb,
+      apiKey,
+      readJson: () => readBody(req, MAX_REALTIME_BODY_BYTES),
+    });
+    json(req, res, out.status, out.body);
     return;
   }
 
