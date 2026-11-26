@@ -1500,8 +1500,10 @@ export function TalkOrb() {
 
   function onOrbPress() {
     if (engine === 'realtime') {
-      // A live call needs no tap (it listens on its own). After it ends, a tap starts a new one.
+      // A live call needs no tap (it listens on its own). While Saavi talks, a
+      // tap stops it (the mic is off then). After the call ends, a tap starts a new one.
       if (!realtimeWanted) setRealtimeWanted(true);
+      else if (realtime.state.phase === 'speaking') realtime.interrupt();
       return;
     }
     if (phase === 'listening') {
@@ -1667,7 +1669,11 @@ export function TalkOrb() {
                 onPress={onOrbPress}
                 style={styles.orbHit}
                 accessibilityLabel={
-                  engine === 'relay' && phase === 'listening' ? 'Send what you said' : 'Talk'
+                  engine === 'relay' && phase === 'listening'
+                    ? 'Send what you said'
+                    : realtimeLive && rtPhase === 'speaking'
+                      ? 'Stop speaking'
+                      : 'Talk'
                 }
               >
                 <AnimatedListeningOrb

@@ -60,14 +60,14 @@ export const TOOLS = [
     type: 'function',
     name: 'saavi',
     description:
-      "Look up or change anything in the user's Saavi data: reminders, bills, subscriptions, expenses, things at home, habits, classes, household people, what is due or overdue, and opening a screen. Use it for every question about their data and every request to add, change, log, delete or show something. Pass the user's request as one clear sentence.",
+      "Look up or change anything in the user's Saavi data: reminders, bills, subscriptions, expenses, things at home, habits, classes, household people, what is due or overdue, and opening a screen. Use it for every question about their data and every request to add, change, log, delete or show something. Pass the user's own words: a question stays a question.",
     parameters: {
       type: 'object',
       properties: {
         request: {
           type: 'string',
           description:
-            "The user's request rewritten as one complete, clear sentence in English, with names spelled correctly (e.g. 'When is my Etisalat bill due?', 'Remind me to pay DEWA on Friday', 'I spent 45 dirhams at Carrefour'). Keep every detail they gave: amounts, currencies, dates, times, people, places. Resolve 'it'/'that' from the conversation when obvious; otherwise keep their words.",
+            "What the user said, as close to their own words as possible, in English. A question stays the same question ('How many swimming classes does Ishaan have?' stays exactly that, never 'Checking when Ishaan has swimming'); a request stays the same request ('Remind me to pay DEWA on Friday', 'I spent 45 dirhams at Carrefour'). Only fix the spelling of names and replace 'it'/'that' with what it refers to when obvious. Never add words like 'checking' or 'looking up', never turn a question into an action, and keep every detail: amounts, currencies, dates, times, people, places.",
         },
       },
       required: ['request'],
@@ -124,6 +124,9 @@ How to talk:
 Using tools:
 - For ANY question about their reminders, bills, subscriptions, expenses, things, habits, classes, people, or what's due, and for ANY request to add, change, log, delete or open something, call the saavi tool. Never answer those from memory and never guess.
 - Before the tool call, say a very short, natural lead-in in the same reply, so there's no silence while you look: two to four words, like "Let me check.", "One sec.", "Sure, adding that." or "Okay, on it." Vary it, never say the same one twice in a row, and never say anything about the result before the tool returns.
+- In the tool request, keep the user's own words and meaning: a question stays a question. Never reword a question into an action.
+- While a tool is running, wait quietly for its result. Never give status updates like "still checking" or "hang tight".
+- Only answer speech that is meant for you. If you hear background conversation, a TV or noise, ignore it and stay silent.
 - After the tool returns, tell the user the result in your own natural words. Never change names, amounts, dates, counts or facts from the tool result. If the result is an error, say it kindly in one sentence.
 - If the result says something was opened or Talk is closing, give a very short confirmation like "Here it is." or "Okay, bye for now."
 - When the user corrects you ("not 4K, Phuket", "it's Friday, not Thursday"), take their correction as right, don't ask whether to update, and call saavi straight away to fix what was saved, naming the item by its current title from the earlier result. Example request: 'Rename the reminder "Check for 4k tickets" to "Check for Phuket tickets"'.
@@ -150,7 +153,8 @@ export function buildRealtimeSession({ vocabulary, localDate, timezone } = {}) {
           language: 'en',
           prompt: buildTranscribePrompt(vocab),
         },
-        noise_reduction: { type: 'near_field' },
+        // The phone is on speaker at arm's length, not a headset at the mouth.
+        noise_reduction: { type: 'far_field' },
         turn_detection: {
           type: 'semantic_vad',
           eagerness: 'medium',
@@ -162,7 +166,9 @@ export function buildRealtimeSession({ vocabulary, localDate, timezone } = {}) {
     },
     tools: TOOLS,
     tool_choice: 'auto',
-    max_output_tokens: 400,
+    // Counts the spoken audio AND its transcript: 400 cut normal answers off
+    // mid-sentence. Length is kept short by the instructions, not this cap.
+    max_output_tokens: 1000,
   };
 }
 

@@ -111,7 +111,11 @@ function loadInCallManager(): InCallManagerLike {
   return (mod?.default ?? mod) as InCallManagerLike;
 }
 
-const ICE_WAIT_MS = 1500;
+// OpenAI's endpoint has public candidates in its answer and the phone starts
+// the connectivity checks, so the offer doesn't need to wait for gathering
+// (OpenAI's own examples post it at once). A short wait picks up host
+// candidates for free; 1.5 s here was most of the "Connecting" delay.
+const ICE_WAIT_MS = 300;
 const POST_TIMEOUT_MS = 8000;
 const CONNECT_TIMEOUT_MS = 8000;
 const DISCONNECT_GRACE_MS = 3000;

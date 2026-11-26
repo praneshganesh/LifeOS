@@ -79,6 +79,18 @@ export function initialRtState(now = 0): RtState {
   };
 }
 
+/**
+ * The transcription model echoes its spelling-hint prompt (our list of names)
+ * when it gets near-silence: "Check for 4k tickets, Tesla, Pay Etisalat, …".
+ * That is never something the user said, so it must not be shown.
+ */
+export function looksLikePromptEcho(text: string): boolean {
+  const parts = text.split(',').map((p) => p.trim()).filter(Boolean);
+  if (parts.length < 6) return false;
+  const short = parts.filter((p) => p.split(/\s+/).length <= 3).length;
+  return short / parts.length >= 0.8;
+}
+
 function wordCount(text: string): number {
   return text.trim().split(/\s+/).filter(Boolean).length;
 }
@@ -170,6 +182,7 @@ export function reduce(state: RtState, evt: RtEvent, now: number): RtState {
     case 'conversation.item.input_audio_transcription.completed': {
       // Final only. The interim `.delta` events are ignored on purpose.
       const transcript = typeof evt.transcript === 'string' ? evt.transcript.trim() : '';
+      if (looksLikePromptEcho(transcript)) return state;
       return { ...state, userText: transcript };
     }
 
@@ -252,13 +265,24 @@ export function reduce(state: RtState, evt: RtEvent, now: number): RtState {
             : {}),
         };
       }
+      // Did this response speak? Its audio may still be on its way to the
+      // speaker (output_audio_buffer.started can come after response.done).
+      const spoke =
+        next.spokenThisResponse ||
+        output.some(
+          (item) =>
+            Array.isArray(item?.content) &&
+            item.content.some((c: any) => c?.type === 'output_audio' || c?.type === 'audio')
+        );
       if (next.spokenThisResponse) next = { ...next, spokenThisResponse: false };
 
       // Nothing is playing and nothing is left to run: a text-only reply
       // (spoken replies off), or a response that failed or came back empty.
       // Go back to listening, or the orb spins forever and the idle timeout never starts.
+      // (Not when it spoke: then "Listening" would flash up while the reply plays.)
       if (
         !cancelled &&
+        !(spoke && next.audioEventsSeen) &&
         next.phase === 'thinking' &&
         !next.audioPlaying &&
         !next.pendingToolCalls.length

@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import {
   MS_PER_SPOKEN_WORD,
   initialRtState,
+  looksLikePromptEcho,
   reduce,
   type RtEvent,
   type RtState,
@@ -444,5 +445,44 @@ describe('purity', () => {
     const s = run([created]);
     assert.equal(reduce(s, { type: 'rate_limits.updated' }, 5000), s);
     assert.equal(reduce(s, { type: 'conversation.item.input_audio_transcription.delta', delta: 'x' }, 5000), s);
+  });
+});
+
+describe('phantom turns and replies in flight', () => {
+  const ECHO =
+    'Check for 4k tickets, Tesla, Pay Etisalat, Pay diva and Salik, Ian, Ishaan, Bhuvana, Chess, Gymnastics, Swimming, Piano, Walk, Samsung';
+
+  it('drops the transcriber echoing its list of names', () => {
+    assert.equal(looksLikePromptEcho(ECHO), true);
+    assert.equal(looksLikePromptEcho('How many swimming classes does Ishaan have?'), false);
+    assert.equal(looksLikePromptEcho('Buy milk, eggs, bread and butter'), false);
+    const s = run([
+      { type: 'local.connected' },
+      { type: 'conversation.item.input_audio_transcription.completed', transcript: 'What is overdue?' },
+      { type: 'conversation.item.input_audio_transcription.completed', transcript: ECHO },
+    ]);
+    assert.equal(s.userText, 'What is overdue?');
+  });
+
+  it('does not flash "listening" when a spoken reply is done but its audio has not started', () => {
+    const s = run([
+      { type: 'local.connected' },
+      { type: 'output_audio_buffer.started' },
+      { type: 'output_audio_buffer.stopped' },
+      { type: 'input_audio_buffer.speech_started' },
+      { type: 'input_audio_buffer.speech_stopped' },
+      { type: 'response.created' },
+      { type: 'response.output_audio_transcript.delta', delta: 'You have two things overdue.' },
+      {
+        type: 'response.done',
+        response: {
+          status: 'completed',
+          output: [{ type: 'message', content: [{ type: 'output_audio', transcript: 'You have two things overdue.' }] }],
+        },
+      },
+    ]);
+    assert.equal(s.phase, 'thinking');
+    const playing = reduce(s, { type: 'output_audio_buffer.started' }, 1);
+    assert.equal(playing.phase, 'speaking');
   });
 });

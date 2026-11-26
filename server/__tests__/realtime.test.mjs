@@ -48,7 +48,7 @@ describe('buildRealtimeSession', () => {
     assert.equal(session.audio.input.turn_detection.interrupt_response, true);
     assert.deepEqual(session.output_modalities, ['audio']);
     assert.equal(session.tool_choice, 'auto');
-    assert.equal(session.max_output_tokens, 400);
+    assert.equal(session.max_output_tokens, 1000);
   });
 
   it('offers exactly the saavi and end_talk tools', () => {
@@ -66,7 +66,7 @@ describe('buildRealtimeSession', () => {
     assert.match(prompt, /Ishaan swimming/);
     assert.match(prompt, /Etisalat/);
     assert.equal(session.audio.input.transcription.language, 'en');
-    assert.deepEqual(session.audio.input.noise_reduction, { type: 'near_field' });
+    assert.deepEqual(session.audio.input.noise_reduction, { type: 'far_field' });
   });
 
   it('falls back to the UTC date when localDate is invalid', () => {
@@ -1268,7 +1268,7 @@ describe('handleRealtimeCall', () => {
       });
       assert.equal(out.status, 200);
       assert.equal(sessions.length, 2);
-      assert.equal(sessions[0].max_output_tokens, 400);
+      assert.equal(sessions[0].max_output_tokens, 1000);
       assert.ok(!('max_output_tokens' in sessions[1]));
       assert.deepEqual(sessions[1].tools, TOOLS, 'tools stay in the session');
       assert.ok(!('sessionUpdateOnOpen' in calls.attach[0]));

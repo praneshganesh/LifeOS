@@ -68,6 +68,8 @@ export function useRealtimeTalk(options: UseRealtimeTalkOptions) {
   const [micMuted, setMicMuted] = useState(false);
   const [ready, setReady] = useState(false);
   const [toolTick, setToolTick] = useState(0);
+  /** A tool call is running on the phone. The mic is off meanwhile. */
+  const [toolRunning, setToolRunning] = useState(false);
 
   const callRef = useRef<RealtimeCall | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -194,6 +196,7 @@ export function useRealtimeTalk(options: UseRealtimeTalkOptions) {
     if (!next || !call) return;
 
     toolBusyRef.current = true;
+    setToolRunning(true);
     emit({ type: 'local.tool_started', callId: next.callId });
 
     void (async () => {
@@ -234,6 +237,7 @@ export function useRealtimeTalk(options: UseRealtimeTalkOptions) {
         if (!stillWaiting) live.send({ type: 'response.create' });
       }
       toolBusyRef.current = false;
+      setToolRunning(false);
       setToolTick((t) => t + 1);
     })();
   }, [ready, state.pendingToolCalls, toolTick, emit]);
@@ -273,10 +277,34 @@ export function useRealtimeTalk(options: UseRealtimeTalkOptions) {
     };
   }, [ready]);
 
-  // ── Mic mute ──────────────────────────────────────────────────────────
+  // ── Mic: off while Saavi talks or works ───────────────────────────────
+  // On a speakerphone the mic hears Saavi's own voice and the room. That
+  // started phantom turns ("Quick update: still checking…") and cut replies
+  // off. So the mic is half-duplex: off while a tool runs and while the reply
+  // plays (tap the orb to interrupt), back on a beat after the voice stops.
+  const holdMic = toolRunning || state.audioPlaying;
+  const [micHeld, setMicHeld] = useState(false);
   useEffect(() => {
-    if (ready) callRef.current?.setMicEnabled(!micMuted);
-  }, [ready, micMuted]);
+    if (holdMic) {
+      setMicHeld(true);
+      return;
+    }
+    // Let the last syllable leave the speaker before listening again.
+    const timer = setTimeout(() => setMicHeld(false), 350);
+    return () => clearTimeout(timer);
+  }, [holdMic]);
+  useEffect(() => {
+    if (ready) callRef.current?.setMicEnabled(!micMuted && !micHeld);
+  }, [ready, micMuted, micHeld]);
+
+  /** Stop Saavi mid-reply (the orb tap): cancel the response and drop queued audio. */
+  const interrupt = useCallback(() => {
+    const call = callRef.current;
+    if (!call) return;
+    call.send({ type: 'response.cancel' });
+    call.send({ type: 'output_audio_buffer.clear' });
+    emit({ type: 'local.audio_stopped' });
+  }, [emit]);
 
   // ── Idle timeout ──────────────────────────────────────────────────────
   useEffect(() => {
@@ -315,5 +343,5 @@ export function useRealtimeTalk(options: UseRealtimeTalkOptions) {
     return () => clearTimeout(timer);
   }, [state.fallbackSeq, state.fallbackStopInMs, emit]);
 
-  return { state, micMuted, setMicMuted, hangUp, ready };
+  return { state, micMuted, setMicMuted, hangUp, interrupt, ready };
 }
