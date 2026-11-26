@@ -24,6 +24,8 @@ Talk's voice layer moves to the OpenAI Realtime API over WebRTC (`gpt-realtime-2
 | `110d37a` | Relay fixes: `toSpokenText`, `siblingApiUrl`, steadier neural voice, 9 s speak timeout |
 | `c19152f` | Client: availability check, WebRTC connection, event reducer, `useRealtimeTalk` |
 | `9e32a7b` | `TalkOverlay`: shared `runTalkTurn`, engine choice, realtime UI, relay fallback, section 9 fixes |
+| `fe1eced` | Review fixes, server: section 15 retry for refused session fields, sideband shutdown leak, `wss://` URL |
+| `a9dd6ed` | Review fixes, client: orb stuck on "thinking", phases during barge-in and tool calls, text-only relay reply |
 
 ## Environment and secrets
 
@@ -72,16 +74,31 @@ App: `EXPO_PUBLIC_TALK_REALTIME=0` turns Realtime off for that build (optional).
 
 ## Verification done
 
-- `npm test`: 504 tests, 500 pass, 4 fail. The 4 are the known failures (two in `dashboard`: scheduled class in due-soon items, "class" word doubling; two in `chat-api reminder repair`: calendar day parsing, "for" in titles). No product logic was changed to hide them.
+- `npm test`: 517 tests, 513 pass, 4 fail. The 4 are the known failures (two in `dashboard`: scheduled class in due-soon items, "class" word doubling; two in `chat-api reminder repair`: calendar day parsing, "for" in titles). No product logic was changed to hide them.
 - `npx tsc --noEmit -p .`: zero errors.
-- New tests: 55 server tests (`server/__tests__/realtime.test.mjs`: session/instructions, call creation, cost math, sideband budget/max-duration/fallback meter/replacement, route handler) and the client reducer tests (`lib/__tests__/realtimeReducer.test.ts`), plus `toSpokenText` cases in `lib/__tests__/talkVoice.test.ts`.
+- New tests: 61 server tests (`server/__tests__/realtime.test.mjs`: session/instructions, call creation, cost math, sideband budget/max-duration/fallback meter/replacement, route handler) and the client reducer tests (`lib/__tests__/realtimeReducer.test.ts`), plus `toSpokenText` cases in `lib/__tests__/talkVoice.test.ts`.
 - Native: the Expo config plugin loads under SDK 57; `expo prebuild` and `pod install` succeed; both `react-native-webrtc` and `react-native-incall-manager` pods compile for the iOS Simulator.
+- Bundling: a local `expo export --platform ios` builds the JS bundle with the new modules (output discarded, nothing published).
+- Resolved native config: the iOS permission strings are the app's own, no background modes are added, and `SYSTEM_ALERT_WINDOW` is removed on Android.
 
 ## Not verified (needs a device)
 
 - Actual audio: loudspeaker routing/volume, echo, barge-in, and whether this iOS/WebRTC build emits `output_audio_buffer.started/stopped`. If it doesn't, the reducer's fallback applies (captions at the first transcript delta, end of speech estimated from word count) and `[Realtime]` dev logs show the first event of each type to check shapes.
 - `react-native-webrtc` is installed at 155.0.1 (a classic bridge module running through RN 0.86's New Architecture interop). Expo's SDK 56 compatibility table lists 124.0.7. If TestFlight shows a native crash or no audio, pin `react-native-webrtc@124.0.7` and rebuild; nothing else changes.
-- `response.done` usage shape, and whether `/v1/realtime/calls` accepts `tools`/`tool_choice`/`max_output_tokens` in the session object (spec section 15). The server falls back to a time-based meter if usage is missing and logs `[Realtime] usage missing, using fallback meter`.
+- `response.done` usage shape, and whether `/v1/realtime/calls` accepts `tools`/`tool_choice`/`max_output_tokens` in the session object (spec section 15). The server falls back to a time-based meter if usage is missing and logs `[Realtime] usage missing, using fallback meter`. If a session field is refused, it drops `max_output_tokens` first and retries; if the tools are still refused, it starts the call without them and sets them over the sideband.
+- Whether the sideband socket closes when the phone hangs up. Check that the `[Realtime]` summary line appears within a second or two of ending a call. If it only appears 10 minutes later, see "Open risks" below.
+- `InCallManager.start({ media: 'audio' })` (as the spec says) may turn on the proximity sensor, which blanks the screen when the phone is near your face. If that happens on TestFlight, `media: 'video'` keeps the screen on and still uses the loudspeaker.
+
+## Open risks (not changed, for the owner to decide)
+
+1. **The server cannot end a call, only ask it to stop.** The spec says OpenAI has no hang-up endpoint. It does: `POST /v1/realtime/calls/{call_id}/hangup` works for WebRTC calls. Without it there are two gaps in the server-side cost guard:
+   - If the sideband never connects (after 3 attempts) or drops mid-call, the call carries on unmetered and uncapped. Today this only logs `sideband never connected, call is unmetered`.
+   - After a budget or max-duration stop, the server relies on the phone to hang up. A modified client could turn listening back on over the data channel and keep talking for free.
+   Calling hang-up closes both. The trade-off: if the sideband ever fails systematically, calls would be cut off after a second or two instead of running unmetered, so Talk would need the kill switch until it is fixed.
+2. **No "call ended" signal from the phone.** If OpenAI keeps the sideband open after the phone leaves, it stays open until the 10-minute limit and then asks for a goodbye nobody hears (a small cost, charged to the user's budget). Also applies when Talk is closed while a call is still connecting. The hang-up endpoint, or a small `POST /realtime/end`, fixes it.
+3. **Deploys cut the sidebands.** A `fly deploy` restarts the machine: live calls lose their meter (up to 15 s of unflushed usage is lost, and the calls continue unmetered until the phone hangs up). A SIGTERM handler that flushes and stops live calls would cover it. Until then, deploy at quiet times.
+4. **"Natural voice resets tomorrow" on every 429.** This follows the spec, but it is also shown to an account with no voice allowance (trial ended) and on a rate-limit 429, where it isn't true.
+5. **Budget stop during a tool call.** If the budget runs out on the response that calls `saavi`, the change is still applied on the phone, but the user hears "voice time is used up" instead of the confirmation.
 
 ## Notes and small deviations from the spec
 
@@ -89,6 +106,8 @@ App: `EXPO_PUBLIC_TALK_REALTIME=0` turns Realtime off for that build (optional).
 - **Sideband** retries its connection a few times (the call can exist a beat before the socket may attach).
 - **Goodbye in flight:** when the budget or max duration ends the conversation, the server waits for the in-flight `response.done` for the goodbye before closing.
 - **Cancelled responses:** tool calls from a response the user talked over are not run.
+- **Leaving "connecting":** the phone moves to "listening" when the call is live, as well as on `session.created`.
+- **Replies with no audio** (spoken replies off, or a failed response) return the orb to "listening" at `response.done`.
 - **Idle clock** (45 s) restarts when the assistant finishes talking, so a long reply doesn't use the user's time.
 - **Notices:** a 503 (kill switch / not allowlisted) falls back silently, as acceptance criterion 9 says. A 429 shows "Natural voice resets tomorrow". Other failures show "Using standard voice for now". Each is shown for 3 s.
 - **"For the session":** the Realtime-failed flag lasts for one Talk open, so the next open tries Realtime again (this is what criterion 10 describes) and a kill-switch change takes effect immediately.
