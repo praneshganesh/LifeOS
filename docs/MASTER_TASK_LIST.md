@@ -57,9 +57,9 @@ See also [`docs/SUBSCRIPTIONS_AND_INVITES.md`](./SUBSCRIPTIONS_AND_INVITES.md) f
   - Sign Paid Applications Agreement in Agreements, Tax, and Banking.
   - Create In-App Purchase / Subscription Group: `Saavi Subscriptions`.
   - Create Subscriptions **without** an introductory free trial. Launch uses the in-app, no-card 7-day trial (server clock on `profiles.trial_started_at`). An Apple intro offer on top would give 14 free days and mismatch the paywall copy. Revisit only if trial conversion is weak (Phase 6).
-    - `saavi_pro_monthly` (e.g. $4.99 / mo)
-    - `saavi_pro_yearly` (e.g. $39.99 / yr)
-    - `saavi_family_yearly` (e.g. $69.99 / yr)
+    - `saavi_pro_monthly` ($9.99 / mo)
+    - `saavi_pro_yearly` ($69.99 / yr, about 41% off monthly)
+    - `saavi_family_yearly` ($109.99 / yr, household shares one voice budget; not sold at launch)
   - Generate App Store Connect Shared Secret / StoreKit API Key for RevenueCat.
 - [ ] **Google Play Console**:
   - Set up Google Payments Merchant Account.
@@ -76,7 +76,7 @@ See also [`docs/SUBSCRIPTIONS_AND_INVITES.md`](./SUBSCRIPTIONS_AND_INVITES.md) f
 - [x] Server-side plan mirror: RevenueCat webhook `POST /rc/webhook` on the chat API writes `profiles.plan_id` via `admin_set_plan_id` (service role). The client `set_my_plan_id` call remains as an optimistic mirror only. See `server/revenuecat.mjs`, `.env.example`.
 - [ ] Handle App Store Compliance:
   - Add clear Terms of Use (Apple standard EULA) and Privacy Policy links directly on the paywall screen.
-  - Display clear pricing terms (e.g., *"7-day free trial, then $4.99/month. Cancel anytime."*).
+  - Display clear pricing terms (e.g., *"7-day free trial, then $9.99/month or $69.99/year. Cancel anytime."* (the paywall reads prices from the store and shows the period next to each)).
 
 ---
 

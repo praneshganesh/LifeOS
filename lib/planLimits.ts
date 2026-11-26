@@ -61,6 +61,7 @@ export const PLANS: PlanDef[] = [
     name: 'Pro',
     price: 'Pro',
     perks: [
+      'Talk to Saavi in a natural voice',
       'Everything in Trial, after you pay',
       'Your devices, one login',
       `${PRO_TALK_DAILY} Talk turns / day`,

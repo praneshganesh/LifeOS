@@ -18,6 +18,14 @@ import { useTheme } from '@/lib/ThemeContext';
 import { pickOffer, type OfferSummary } from '@/lib/billing/revenueCat';
 import { PRO_TALK_DAILY } from '@/lib/planLimits';
 import {
+  PAYWALL_PITCH,
+  billingNote,
+  cadenceChipLabel,
+  priceWithPeriod,
+  proPlanHint,
+  yearlySavingsPercent,
+} from '@/lib/billing/priceCopy';
+import {
   paywallLegal,
   paywallNotReadyBody,
   paywallNotReadyTitle,
@@ -64,6 +72,10 @@ export default function PaywallScreen() {
 
   const proOffer =
     pickOffer(offers, cadence === 'yearly' ? 'pro_yearly' : 'pro_monthly');
+  const savingsPct = yearlySavingsPercent(
+    pickOffer(offers, 'pro_monthly'),
+    pickOffer(offers, 'pro_yearly')
+  );
 
   async function afterUnlock() {
     await promptSaveWithApple({
@@ -178,7 +190,7 @@ export default function PaywallScreen() {
         <Text style={[styles.sub, { color: colors.mute }]}>
           {entitlement.paywallReason === 'subscription_ended'
             ? 'Resubscribe to keep your household, Things, and Talk. This does not start a new trial.'
-            : 'Pro keeps Things, reminders, and capture unlimited. Talk is asking Saavi by voice or chat. Each ask uses one Talk turn.'}
+            : PAYWALL_PITCH}
         </Text>
 
         <View style={styles.cadenceRow}>
@@ -201,7 +213,7 @@ export default function PaywallScreen() {
                     { color: on ? colors.onInk : colors.ink },
                   ]}
                 >
-                  {c === 'yearly' ? 'Yearly' : 'Monthly'}
+                  {cadenceChipLabel(c, savingsPct)}
                 </Text>
               </Pressable>
             );
@@ -210,8 +222,9 @@ export default function PaywallScreen() {
 
         <PlanCard
           name="Pro"
-          hint={`Unlimited Things · ${PRO_TALK_DAILY} Talk asks / day`}
+          hint={proPlanHint(PRO_TALK_DAILY)}
           offer={proOffer}
+          cadence={cadence}
           loading={loadingOffers && billingReady}
           billingReady={billingReady}
           selected
@@ -281,6 +294,7 @@ function PlanCard({
   name,
   hint,
   offer,
+  cadence,
   loading,
   billingReady,
   selected,
@@ -291,6 +305,7 @@ function PlanCard({
   name: string;
   hint: string;
   offer?: OfferSummary;
+  cadence: 'monthly' | 'yearly';
   loading: boolean;
   billingReady: boolean;
   selected: boolean;
@@ -298,7 +313,9 @@ function PlanCard({
   onPress: () => void;
   colors: { ink: string; mute: string; accent: string; surface: string; line: string; onInk: string };
 }) {
-  const price = loading ? '…' : offer?.priceString?.trim() || 'Unavailable';
+  // Apple requires the billing period next to the price.
+  const price = loading ? '…' : priceWithPeriod(offer, cadence) || 'Unavailable';
+  const note = loading ? '' : billingNote(offer, cadence);
 
   return (
     <Pressable
@@ -338,6 +355,16 @@ function PlanCard({
       >
         {hint}
       </Text>
+      {note ? (
+        <Text
+          style={[
+            styles.cardHint,
+            { color: selected ? colors.onInk : colors.mute, opacity: selected ? 0.8 : 1, marginTop: 4 },
+          ]}
+        >
+          {note}
+        </Text>
+      ) : null}
       {busy ? (
         <ActivityIndicator
           style={{ marginTop: 14 }}

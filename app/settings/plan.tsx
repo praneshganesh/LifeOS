@@ -38,6 +38,13 @@ import {
   restoreUnavailableBody,
   trialSubscribeLine,
 } from '@/lib/billing/storeCopy';
+import {
+  billingNote,
+  cadenceChipLabel,
+  priceWithPeriod,
+  proPlanHint,
+  yearlySavingsPercent,
+} from '@/lib/billing/priceCopy';
 import { promptSaveWithApple } from '@/lib/auth/appleNudge';
 import { promptSaveWithGoogle } from '@/lib/auth/googleNudge';
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
@@ -246,6 +253,10 @@ export default function PlanSettingsScreen() {
     offers,
     cadence === 'yearly' ? 'pro_yearly' : 'pro_monthly'
   );
+  const savingsPct = yearlySavingsPercent(
+    pickOffer(offers, 'pro_monthly'),
+    pickOffer(offers, 'pro_yearly')
+  );
   const cadenceMatches =
     subscription?.cadence == null || subscription.cadence === cadence;
   const proCurrent = planId === 'pro' && cadenceMatches;
@@ -298,7 +309,7 @@ export default function PlanSettingsScreen() {
                       { color: on ? colors.onInk : colors.ink },
                     ]}
                   >
-                    {c === 'yearly' ? 'Yearly' : 'Monthly'}
+                    {cadenceChipLabel(c, savingsPct)}
                   </Text>
                 </Pressable>
               );
@@ -307,8 +318,9 @@ export default function PlanSettingsScreen() {
 
           <SubscribeBtn
             name="Pro"
-            hint={`Unlimited Things · ${PRO_TALK_DAILY} Talk asks / day`}
-            price={proOffer?.priceString?.trim() || '…'}
+            hint={proPlanHint(PRO_TALK_DAILY)}
+            // Apple requires the billing period next to the price.
+            price={priceWithPeriod(proOffer, cadence) || '…'}
             current={proCurrent}
             busy={busy === 'pro'}
             accent={proAccent}
@@ -317,7 +329,7 @@ export default function PlanSettingsScreen() {
           />
 
           <Text style={[styles.fine, { color: colors.mute }]}>
-            {chargeFinePrint()}
+            {[billingNote(proOffer, cadence), chargeFinePrint()].filter(Boolean).join(' ')}
           </Text>
       </>
 

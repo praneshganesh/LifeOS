@@ -35,6 +35,11 @@ export type OfferSummary = {
   title: string;
   description: string;
   priceString: string;
+  /** Numeric price and currency, for the yearly saving and monthly equivalent. */
+  price?: number;
+  currencyCode?: string;
+  /** Store-formatted monthly equivalent (e.g. a yearly plan's price / 12). */
+  pricePerMonthString?: string | null;
   /** Underlying RC package, native only */
   raw: PurchasesPackage;
 };
@@ -146,6 +151,9 @@ function mapPackage(pkg: PurchasesPackage): OfferSummary {
     title: p.title,
     description: p.description,
     priceString: p.priceString,
+    price: typeof p.price === 'number' ? p.price : undefined,
+    currencyCode: p.currencyCode || undefined,
+    pricePerMonthString: p.pricePerMonthString ?? null,
     raw: pkg,
   };
 }
