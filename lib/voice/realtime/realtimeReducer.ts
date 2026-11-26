@@ -139,6 +139,8 @@ export function reduce(state: RtState, evt: RtEvent, now: number): RtState {
       return {
         ...state,
         phase: 'userSpeaking',
+        // The last turn's words must not flash while this turn's transcript is still on its way.
+        userText: '',
         assistantText: '',
         pendingCaption: '',
         // The user talking over the reply cuts the voice off.

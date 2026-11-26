@@ -30,11 +30,18 @@ import {
   cancelPendingTalkSpeech,
   discardTalkAudio,
   prepareTalkVoice,
+  resetTalkVoiceSession,
   speakTalkReply,
   transcribeTalkAudio,
 } from '@/lib/voice/talkVoice';
-import { TALK_REGIONAL_HINTS, buildTalkVocabulary } from '@/lib/voice/talkVoiceCore';
-import { Camera, MessageCircle, Mic, Volume2, VolumeX, X } from 'lucide-react-native';
+import {
+  TALK_REGIONAL_HINTS,
+  buildTalkVocabulary,
+  toSpokenText,
+} from '@/lib/voice/talkVoiceCore';
+import { realtimeTalkAvailable } from '@/lib/voice/realtime/availability';
+import { useRealtimeTalk, type ToolResult } from '@/lib/voice/realtime/useRealtimeTalk';
+import { Camera, MessageCircle, Mic, MicOff, Volume2, VolumeX, X } from 'lucide-react-native';
 import { Text } from '@/components/ui/Text';
 import { useInventory } from '@/lib/InventoryContext';
 import { useLastDone } from '@/lib/LastDoneContext';
@@ -86,6 +93,35 @@ import { useTheme } from '@/lib/ThemeContext';
 
 type Phase = 'idle' | 'listening' | 'thinking' | 'reply';
 
+/**
+ * What one Talk turn produced. Both engines run the same turn (`runTalkTurn`)
+ * and differ only in what they do with this: the relay pipeline shows and
+ * speaks `spoken`; Realtime hands it to the model as a tool result.
+ */
+type TalkTurnResult = {
+  /** The reply, in the app's own words. Empty when the turn failed. */
+  spoken: string;
+  /** "Close Talk": the user asked to leave. */
+  closeTalk?: boolean;
+  /** Deferred navigation that ends this Talk session (open an item, expense, focus). */
+  navigate?: () => void;
+  /** Leaves a page whose item was just deleted. Runs right away; Talk stays open. */
+  replaceRoute?: () => void;
+  /** User-facing message when the turn failed. */
+  error?: string;
+  /** The failure was the daily AI limit. */
+  limitReached?: boolean;
+  /** Talk closed while the turn was running: drop the result. */
+  cancelled?: boolean;
+  /** Relay pipeline only: how long to wait before listening again when the reply isn't spoken. */
+  resumeMs?: number;
+};
+
+/** Where Realtime's tool calls end up once the assistant has finished its sentence. */
+const AFTER_SPEECH_MAX_MS = 4000;
+/** With spoken replies off there is nothing to wait for. */
+const AFTER_TEXT_REPLY_MS = 700;
+
 /** Pause after last speech before we send to AI, slow reminders need room to breathe. */
 const SPEECH_COMMIT_MS = 1800;
 
@@ -93,8 +129,11 @@ const isExpoGo = Constants.appOwnership === 'expo';
 
 function ListeningAura({
   active,
+  fast = false,
 }: {
   active: boolean;
+  /** Realtime: the user is talking, so the rings move quicker. */
+  fast?: boolean;
 }) {
   const pulse = useSharedValue(0);
   const pulseLate = useSharedValue(0);
@@ -107,20 +146,21 @@ function ListeningAura({
       pulseLate.value = 0;
       return;
     }
+    const duration = fast ? 1400 : 2800;
     pulse.value = withRepeat(
-      withTiming(1, { duration: 2800, easing: Easing.out(Easing.ease) }),
+      withTiming(1, { duration, easing: Easing.out(Easing.ease) }),
       -1,
       false
     );
     const t = setTimeout(() => {
       pulseLate.value = withRepeat(
-        withTiming(1, { duration: 2800, easing: Easing.out(Easing.ease) }),
+        withTiming(1, { duration, easing: Easing.out(Easing.ease) }),
         -1,
         false
       );
-    }, 900);
+    }, fast ? 450 : 900);
     return () => clearTimeout(t);
-  }, [active, pulse, pulseLate]);
+  }, [active, fast, pulse, pulseLate]);
 
   const outerStyle = useAnimatedStyle(() => ({
     transform: [{ scale: 0.85 + pulse.value * 0.45 }],
@@ -146,9 +186,12 @@ function ListeningAura({
 function AnimatedListeningOrb({
   busy,
   live,
+  speaking = false,
 }: {
   busy: boolean;
   live: boolean;
+  /** Realtime: the assistant's voice is playing. A deeper, quicker breath. */
+  speaking?: boolean;
 }) {
   const { colors } = useTheme();
   const spin = useSharedValue(0);
@@ -161,7 +204,10 @@ function AnimatedListeningOrb({
       false
     );
     breathe.value = withRepeat(
-      withTiming(1, { duration: live ? 2200 : 1600, easing: Easing.inOut(Easing.ease) }),
+      withTiming(1, {
+        duration: speaking ? 900 : live ? 2200 : 1600,
+        easing: Easing.inOut(Easing.ease),
+      }),
       -1,
       true
     );
@@ -169,14 +215,14 @@ function AnimatedListeningOrb({
       cancelAnimation(spin);
       cancelAnimation(breathe);
     };
-  }, [breathe, live, spin]);
+  }, [breathe, live, speaking, spin]);
 
   const spinStyle = useAnimatedStyle(() => ({
     transform: [{ rotate: `${spin.value * 360}deg` }],
   }));
 
   const breatheStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: 1 + breathe.value * (live ? 0.08 : 0.04) }],
+    transform: [{ scale: 1 + breathe.value * (speaking ? 0.12 : live ? 0.08 : 0.04) }],
   }));
 
   return (
@@ -339,6 +385,19 @@ export function TalkOrb() {
   const [error, setError] = useState('');
   const [apiDown, setApiDown] = useState(false);
   const [speakReplies, setSpeakReplies] = useState(true);
+  /**
+   * Which voice engine this Talk session uses. Realtime when the build has
+   * WebRTC; the relay pipeline (on-device recognition + /chat + /speak) when it
+   * doesn't, or after Realtime has failed or run out of budget.
+   */
+  const [engine, setEngine] = useState<'relay' | 'realtime'>('relay');
+  /** A Realtime call is wanted right now (false after it ends; the orb tap starts a new one). */
+  const [realtimeWanted, setRealtimeWanted] = useState(false);
+  /** Short line under the orb ("Using standard voice for now"). */
+  const [notice, setNotice] = useState('');
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Realtime failed this Talk session: stay on the relay pipeline until Talk closes. */
+  const realtimeFallbackForSession = useRef(false);
   const openRef = useRef(open);
   openRef.current = open;
   const phaseRef = useRef<Phase>(phase);
@@ -536,30 +595,47 @@ export function TalkOrb() {
         transcriptRef.current = `${base} ${text}`.trim();
       }
     }
-    setHeard(transcriptRef.current);
+    // Deliberately not shown: Apple's live text gets rewritten (and names garbled)
+    // before the turn is sent. The screen shows only the final text, see processUtterance.
   }, []);
 
-  /** After a reply: speak it (if enabled), then resume continuous listen. */
+  /**
+   * After a reply: show it when the voice starts (at once if spoken replies are
+   * off), speak it, then resume continuous listen. `reply` is what the screen
+   * shows; the voice reads a version made for speaking (toSpokenText).
+   */
   const afterReply = useCallback(
-    (spoken: string, resumeMs = 900) => {
+    (reply: string, resumeMs = 900) => {
       clearResumeTimer();
       let resumed = false;
+      let shown = false;
+      const showReply = () => {
+        if (shown) return;
+        shown = true;
+        if (!sessionActiveRef.current || !openRef.current) return;
+        setReply(reply);
+        setPhase('reply');
+      };
       const resume = () => {
         if (resumed) return;
         resumed = true;
+        // The voice failed before it began: the text still has to appear.
+        showReply();
         clearResumeTimer();
         if (sessionActiveRef.current && openRef.current) {
           void startListenRef.current();
         }
       };
-      if (!speakRepliesRef.current || !spoken.trim()) {
+      if (!speakRepliesRef.current || !reply.trim()) {
+        showReply();
         resumeTimerRef.current = setTimeout(resume, resumeMs);
         return;
       }
       stopSpeech();
+      const spoken = toSpokenText(reply.trim()) || reply.trim();
       // Web (and some native paths) never fire onDone, always schedule a
       // fallback so Talk keeps listening without another mic tap.
-      const wordCount = spoken.trim().split(/\s+/).filter(Boolean).length;
+      const wordCount = spoken.split(/\s+/).filter(Boolean).length;
       const estimateMs = Math.min(
         20000,
         Math.max(resumeMs + 600, Math.round(wordCount * 450) + 1500)
@@ -567,7 +643,8 @@ export function TalkOrb() {
       // Neural voice fetches audio first: allow for that, then re-arm from
       // the moment playback actually starts so we never cut a reply short.
       resumeTimerRef.current = setTimeout(resume, estimateMs + 6000);
-      speakTalkReply(spoken.trim(), resume, () => {
+      speakTalkReply(spoken, resume, () => {
+        showReply();
         if (resumed) return;
         clearResumeTimer();
         resumeTimerRef.current = setTimeout(resume, estimateMs);
@@ -603,40 +680,15 @@ export function TalkOrb() {
     [clearResumeTimer, clearCommitTimer, stopRecognition]
   );
 
-  const processUtterance = useCallback(
-    async (utterance: string) => {
-      let text = utterance.trim();
-      if (!text) {
-        failListen('Didn’t catch that. Still listening…');
-        return;
-      }
-      if (handledRef.current || phaseRef.current === 'thinking') return;
-      handledRef.current = true;
-      clearCommitTimer();
-      stopRecognition();
-
-      setHeard(text);
-      setError('');
-      // Drop the previous answer. Leaving it up makes the next sentence look answered.
-      setReply('');
-      setPhase('thinking');
-
-      // Apple's en-US recognizer garbles names ("Etisalat" → "80"). Re-transcribe
-      // the recorded turn with the user's vocabulary; Apple text is the fallback.
-      if (turnAudioRef.current.uris.length && !isCloseTalkIntent(text)) {
-        await waitForTurnAudio(900);
-        const uris = resetTurnAudio();
-        const refined = await transcribeTalkAudio(uris, talkVocabularyRef.current, 4500);
-        if (!openRef.current || !sessionActiveRef.current) return;
-        if (refined) {
-          if (refined !== text) console.log('[Talk] refined transcript', { apple: text, refined });
-          text = refined;
-          setHeard(text);
-        }
-      } else {
-        discardTalkAudio(resetTurnAudio());
-      }
-
+  /**
+   * One Talk turn, shared by both engines: local intents, then /chat, then
+   * apply the actions and compose the reply. It changes app data and the
+   * conversation history, but never the orb, the reply text or the route:
+   * those are returned for the caller to do (relay: processUtterance; Realtime:
+   * the `saavi` tool).
+   */
+  const runTalkTurn = useCallback(
+    async (text: string): Promise<TalkTurnResult> => {
       const newestId = inventoryRef.current[0]?.id ?? null;
 
       // Clear UI commands stay on-device (exit / open item)
@@ -657,15 +709,7 @@ export function TalkOrb() {
       );
       if (local) {
         console.log('[Talk] local intent', text, local.actions.map((a) => a.type));
-        if (isCloseTalkIntent(text)) {
-          setReply(local.reply);
-          setPhase('reply');
-          sessionActiveRef.current = false;
-          clearResumeTimer();
-          stopRecognition();
-          setTimeout(() => closeTalk(), 350);
-          return;
-        }
+        if (isCloseTalkIntent(text)) return { spoken: local.reply, closeTalk: true };
         const applied = await applyChatActions(
           local.actions,
           { addItem, updateItem, removeItem },
@@ -703,11 +747,9 @@ export function TalkOrb() {
           openItemId: applied.openItemId,
           openTarget: applied.openTarget,
         });
-        setReply(localReply);
-        setPhase('reply');
-        if (applied.openTarget) {
-          goToTalkFocus(applied.openTarget);
-          return;
+        const localTarget = applied.openTarget;
+        if (localTarget) {
+          return { spoken: localReply, navigate: () => goToTalkFocus(localTarget) };
         }
         const openId = resolveOpenItemId({
           actions: local.actions,
@@ -718,12 +760,8 @@ export function TalkOrb() {
             ...inventoryRef.current.map((i) => i.id),
           ],
         });
-        if (openId) {
-          goToItem(openId);
-          return;
-        }
-        afterReply(localReply, 900);
-        return;
+        if (openId) return { spoken: localReply, navigate: () => goToItem(openId) };
+        return { spoken: localReply, resumeMs: 900 };
       }
 
       const nextHistory: ChatMessage[] = [
@@ -757,7 +795,9 @@ export function TalkOrb() {
           turnLocalDate,
           typeof used === 'number' ? used : undefined
         );
-        if (!openRef.current || !sessionActiveRef.current) return;
+        if (!openRef.current || !sessionActiveRef.current) {
+          return { spoken: '', cancelled: true };
+        }
         const applied = await applyChatActions(
           result.actions,
           { addItem, updateItem, removeItem },
@@ -893,27 +933,23 @@ export function TalkOrb() {
           ...nextHistory,
           { role: 'assistant' as const, content: spoken },
         ].slice(-12);
-        setReply(spoken);
-        setPhase('reply');
 
         // If we deleted the item currently on screen, leave that page
-        if (applied.removedIds.length) {
-          const onAsset = applied.removedIds.some((id) =>
-            pathname.includes(`/asset/${id}`)
-          );
-          if (onAsset) {
-            router.replace('/(tabs)/spaces');
-          }
+        const onAsset = applied.removedIds.some((id) => pathname.includes(`/asset/${id}`));
+        const replaceRoute = onAsset
+          ? () => {
+              router.replace('/(tabs)/spaces');
+            }
+          : undefined;
+
+        const openTarget = applied.openTarget;
+        if (openTarget) {
+          return { spoken, replaceRoute, navigate: () => goToTalkFocus(openTarget) };
         }
 
-        if (applied.openTarget) {
-          goToTalkFocus(applied.openTarget);
-          return;
-        }
-
-        if (applied.openExpenseId) {
-          goToExpense(applied.openExpenseId);
-          return;
+        const openExpenseId = applied.openExpenseId;
+        if (openExpenseId) {
+          return { spoken, replaceRoute, navigate: () => goToExpense(openExpenseId) };
         }
 
         const openId = resolveOpenItemId({
@@ -926,29 +962,20 @@ export function TalkOrb() {
             ...inventoryRef.current.map((i) => i.id),
           ],
         });
-        if (openId) {
-          goToItem(openId);
-          return;
-        }
+        if (openId) return { spoken, replaceRoute, navigate: () => goToItem(openId) };
 
-        // Continuous listen until user closes Talk (after spoken reply finishes)
-        afterReply(spoken, 1100);
+        return { spoken, replaceRoute, resumeMs: 1100 };
       } catch (err) {
-        handledRef.current = false;
-        setPhase('idle');
         const limited = err instanceof AiDailyLimitError;
-        setError(
-          limited || err instanceof ChatAgentError
-            ? (err as Error).message
-            : 'Something went wrong. Still listening…'
-        );
         if (err instanceof ChatAgentError) setApiDown(true);
-        clearResumeTimer();
-        resumeTimerRef.current = setTimeout(() => {
-          if (sessionActiveRef.current && openRef.current) {
-            void startListenRef.current();
-          }
-        }, limited ? 2400 : 1200);
+        return {
+          spoken: '',
+          limitReached: limited,
+          error:
+            limited || err instanceof ChatAgentError
+              ? (err as Error).message
+              : 'Something went wrong. Still listening…',
+        };
       }
     },
     [
@@ -956,14 +983,6 @@ export function TalkOrb() {
       updateItem,
       removeItem,
       getById,
-      failListen,
-      stopRecognition,
-      clearResumeTimer,
-      clearCommitTimer,
-      waitForTurnAudio,
-      resetTurnAudio,
-      afterReply,
-      closeTalk,
       goToItem,
       goToExpense,
       goToTalkFocus,
@@ -976,6 +995,95 @@ export function TalkOrb() {
       habits,
       householdMembers,
       classPacks,
+    ]
+  );
+
+  /** The relay pipeline's turn: tidy up the recognizer, run the turn, show and speak the result. */
+  const processUtterance = useCallback(
+    async (utterance: string) => {
+      let text = utterance.trim();
+      if (!text) {
+        failListen('Didn’t catch that. Still listening…');
+        return;
+      }
+      if (handledRef.current || phaseRef.current === 'thinking') return;
+      handledRef.current = true;
+      clearCommitTimer();
+      stopRecognition();
+
+      setError('');
+      // Drop the previous answer. Leaving it up makes the next sentence look answered.
+      setReply('');
+      setHeard('');
+      setPhase('thinking');
+
+      // Apple's en-US recognizer garbles names ("Etisalat" → "80"). Re-transcribe
+      // the recorded turn with the user's vocabulary; Apple text is the fallback.
+      // Only the final text is shown, so the words on screen never get rewritten.
+      if (turnAudioRef.current.uris.length && !isCloseTalkIntent(text)) {
+        await waitForTurnAudio(900);
+        const uris = resetTurnAudio();
+        const refined = await transcribeTalkAudio(uris, talkVocabularyRef.current, 4500);
+        if (!openRef.current || !sessionActiveRef.current) return;
+        if (refined) {
+          if (refined !== text) console.log('[Talk] refined transcript', { apple: text, refined });
+          text = refined;
+        }
+      } else {
+        discardTalkAudio(resetTurnAudio());
+      }
+      setHeard(text);
+
+      const turn = await runTalkTurn(text);
+      if (turn.cancelled) return;
+
+      if (turn.error) {
+        handledRef.current = false;
+        setPhase('idle');
+        setError(turn.error);
+        clearResumeTimer();
+        resumeTimerRef.current = setTimeout(() => {
+          if (sessionActiveRef.current && openRef.current) {
+            void startListenRef.current();
+          }
+        }, turn.limitReached ? 2400 : 1200);
+        return;
+      }
+
+      if (turn.closeTalk) {
+        setReply(turn.spoken);
+        setPhase('reply');
+        sessionActiveRef.current = false;
+        clearResumeTimer();
+        stopRecognition();
+        setTimeout(() => closeTalk(), 350);
+        return;
+      }
+
+      turn.replaceRoute?.();
+
+      if (turn.navigate) {
+        // Talk is about to close: no voice, just the text for the moment it takes.
+        setReply(turn.spoken);
+        setPhase('reply');
+        turn.navigate();
+        return;
+      }
+
+      // Continuous listen until user closes Talk (after spoken reply finishes).
+      // The reply appears when the voice starts.
+      afterReply(turn.spoken, turn.resumeMs ?? 1100);
+    },
+    [
+      runTalkTurn,
+      failListen,
+      stopRecognition,
+      clearResumeTimer,
+      clearCommitTimer,
+      waitForTurnAudio,
+      resetTurnAudio,
+      afterReply,
+      closeTalk,
     ]
   );
   processUtteranceRef.current = processUtterance;
@@ -1119,11 +1227,152 @@ export function TalkOrb() {
     }
   });
 
+  // ── Realtime engine ───────────────────────────────────────────────────
+  const hangUpRef = useRef<() => void>(() => undefined);
+  /** Something to do once the assistant has finished its sentence (open a screen, close Talk). */
+  const afterSpeechRef = useRef<{
+    fn: () => void;
+    sawSpeaking: boolean;
+    timer: ReturnType<typeof setTimeout>;
+  } | null>(null);
+
+  const clearAfterSpeech = useCallback(() => {
+    const pending = afterSpeechRef.current;
+    if (pending) clearTimeout(pending.timer);
+    afterSpeechRef.current = null;
+  }, []);
+
+  const runAfterSpeech = useCallback(() => {
+    const pending = afterSpeechRef.current;
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    afterSpeechRef.current = null;
+    pending.fn();
+  }, []);
+
+  /** Run `fn` after the assistant stops speaking, or after a short cap (immediately-ish with spoken replies off). */
+  const armAfterSpeech = useCallback(
+    (fn: () => void) => {
+      clearAfterSpeech();
+      const wait = speakRepliesRef.current ? AFTER_SPEECH_MAX_MS : AFTER_TEXT_REPLY_MS;
+      afterSpeechRef.current = { fn, sawSpeaking: false, timer: setTimeout(runAfterSpeech, wait) };
+    },
+    [clearAfterSpeech, runAfterSpeech]
+  );
+
+  const endRealtimeTalk = useCallback(() => {
+    hangUpRef.current();
+    sessionActiveRef.current = false;
+    closeTalk();
+  }, [closeTalk]);
+
+  const showNotice = useCallback((message: string) => {
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    setNotice(message);
+    noticeTimerRef.current = setTimeout(() => {
+      noticeTimerRef.current = null;
+      setNotice('');
+    }, 3000);
+  }, []);
+
+  /** The model's tool calls. `saavi` is the same turn the relay pipeline runs. */
+  const runRealtimeTool = useCallback(
+    async (name: string, args: any): Promise<ToolResult> => {
+      if (name === 'end_talk') {
+        armAfterSpeech(endRealtimeTalk);
+        return { ok: true };
+      }
+      if (name !== 'saavi') return { error: 'unknown tool' };
+
+      const request = typeof args?.request === 'string' ? args.request.trim() : '';
+      if (!request) return { error: 'empty request' };
+
+      setError('');
+      const turn = await runTalkTurn(request);
+      if (turn.cancelled) return { error: 'Talk was closed' };
+      if (turn.error) {
+        setError(turn.error);
+        return { error: turn.error };
+      }
+      turn.replaceRoute?.();
+      if (turn.closeTalk) {
+        armAfterSpeech(endRealtimeTalk);
+        return { result: turn.spoken, closing: true };
+      }
+      const navigate = turn.navigate;
+      if (navigate) {
+        armAfterSpeech(() => {
+          hangUpRef.current();
+          navigate();
+        });
+        return { result: turn.spoken, navigating: true };
+      }
+      return { result: turn.spoken };
+    },
+    [armAfterSpeech, endRealtimeTalk, runTalkTurn]
+  );
+
+  /** Realtime can't be used right now: carry on with the relay pipeline. */
+  const onRealtimeFallback = useCallback(
+    (reason: string, status?: number) => {
+      console.log('[Talk] realtime unavailable, using relay', { reason, status });
+      realtimeFallbackForSession.current = true;
+      setRealtimeWanted(false);
+      setEngine('relay');
+      // 503 is the server's own switch (off, or not enabled for this account): nothing to tell the user.
+      if (status === 429) showNotice('Natural voice resets tomorrow');
+      else if (status !== 503) showNotice('Using standard voice for now');
+      if (sessionActiveRef.current && openRef.current) void startListenRef.current();
+    },
+    [showNotice]
+  );
+
+  /** The call is over (idle, hang-up, server stop, lost connection): wait for a tap. */
+  const onRealtimeEnded = useCallback(() => {
+    clearAfterSpeech();
+    setRealtimeWanted(false);
+  }, [clearAfterSpeech]);
+
+  const realtime = useRealtimeTalk({
+    enabled: open && engine === 'realtime' && realtimeWanted,
+    vocabulary: talkVocabulary,
+    runTool: runRealtimeTool,
+    onFallback: onRealtimeFallback,
+    onEnded: onRealtimeEnded,
+    speakReplies,
+  });
+  hangUpRef.current = realtime.hangUp;
+  const rtState = realtime.state;
+  const realtimeLive = engine === 'realtime' && realtimeWanted;
+
+  // After the assistant's voice stops, do what the tool call asked for.
+  useEffect(() => {
+    const pending = afterSpeechRef.current;
+    if (!pending) return;
+    if (rtState.audioPlaying) {
+      pending.sawSpeaking = true;
+      return;
+    }
+    if (!pending.sawSpeaking) return;
+    // Let the last syllable land.
+    const timer = setTimeout(runAfterSpeech, 250);
+    return () => clearTimeout(timer);
+  }, [rtState.audioPlaying, runAfterSpeech]);
+
   useEffect(() => {
     if (open) {
       sessionActiveRef.current = true;
       prepareTalkVoice();
-      void startListen();
+      resetTalkVoiceSession();
+      realtimeFallbackForSession.current = false;
+      if (realtimeTalkAvailable()) {
+        setEngine('realtime');
+        setRealtimeWanted(true);
+      } else {
+        setEngine('relay');
+        setRealtimeWanted(false);
+        void startListen();
+      }
     } else {
       sessionActiveRef.current = false;
       handledRef.current = false;
@@ -1131,26 +1380,39 @@ export function TalkOrb() {
       finalPartsRef.current = [];
       clearCommitTimer();
       clearResumeTimer();
+      clearAfterSpeech();
       stopSpeech();
       stopRecognition();
+      setRealtimeWanted(false);
       setPhase('idle');
       setHeard('');
       setReply('');
       setError('');
+      setNotice('');
       historyRef.current = [];
       // Keep focusItemId across Talk sessions, needed for “open the item”
     }
     return () => {
       clearCommitTimer();
       clearResumeTimer();
+      clearAfterSpeech();
       stopSpeech();
     };
-  }, [open, startListen, stopRecognition, clearResumeTimer, clearCommitTimer, stopSpeech]);
+  }, [
+    open,
+    startListen,
+    stopRecognition,
+    clearResumeTimer,
+    clearCommitTimer,
+    clearAfterSpeech,
+    stopSpeech,
+  ]);
 
   function close() {
     sessionActiveRef.current = false;
     clearCommitTimer();
     clearResumeTimer();
+    clearAfterSpeech();
     stopSpeech();
     stopRecognition();
     closeTalk();
@@ -1164,6 +1426,11 @@ export function TalkOrb() {
   }
 
   function onOrbPress() {
+    if (engine === 'realtime') {
+      // A live call needs no tap (it listens on its own). After it ends, a tap starts a new one.
+      if (!realtimeWanted) setRealtimeWanted(true);
+      return;
+    }
     if (phase === 'listening') {
       if (transcriptRef.current) {
         clearCommitTimer();
@@ -1183,8 +1450,53 @@ export function TalkOrb() {
     void startListen();
   }
 
-  const orbLive = phase === 'listening';
-  const orbBusy = phase === 'thinking';
+  const rtPhase = rtState.phase;
+  // Orb: connecting/thinking spin; listening breathes; the user talking or the
+  // assistant speaking adds the rings (quicker while the user talks).
+  const orbLive = realtimeLive
+    ? rtPhase === 'listening' || rtPhase === 'userSpeaking' || rtPhase === 'speaking'
+    : phase === 'listening';
+  const orbBusy = realtimeLive
+    ? rtPhase === 'connecting' || rtPhase === 'thinking'
+    : phase === 'thinking';
+  const orbSpeaking = realtimeLive && rtPhase === 'speaking';
+  const auraActive = realtimeLive
+    ? rtPhase === 'userSpeaking' || rtPhase === 'speaking'
+    : orbLive;
+  const auraFast = realtimeLive && rtPhase === 'userSpeaking';
+
+  // Above the orb: only FINAL text (what was sent), never a live guess that gets rewritten.
+  let shownHeard = '';
+  let statusText = '';
+  let shownReply = '';
+  if (engine === 'realtime') {
+    if (!realtimeLive || rtPhase === 'ended') {
+      statusText = 'Tap to talk';
+    } else if (rtPhase === 'connecting') {
+      statusText = 'Connecting';
+    } else if (rtPhase === 'listening' || rtPhase === 'userSpeaking') {
+      statusText = 'Listening';
+    } else if (rtPhase === 'thinking') {
+      if (rtState.userText) shownHeard = rtState.userText;
+      else statusText = 'Thinking';
+    } else {
+      shownHeard = rtState.userText;
+    }
+    if (realtimeLive && rtPhase !== 'ended' && rtPhase !== 'userSpeaking') {
+      shownReply = rtState.assistantText;
+    }
+  } else {
+    if (phase === 'thinking') {
+      if (heard) shownHeard = heard;
+      else statusText = 'Thinking';
+    } else if (phase === 'listening') {
+      statusText = 'Listening';
+    } else if (phase === 'idle' && !reply) {
+      statusText = 'Tap to talk';
+    }
+    if (phase === 'reply') shownReply = reply;
+  }
+  const micMuted = realtimeLive && realtime.micMuted;
 
   return (
     <Modal
@@ -1200,7 +1512,7 @@ export function TalkOrb() {
           style={StyleSheet.absoluteFill}
         />
         {/* Soft bottom ambient, Claude-like listening glow */}
-        {orbLive ? (
+        {auraActive ? (
           <LinearGradient
             colors={['transparent', 'rgba(120,160,255,0.14)', 'rgba(180,200,255,0.08)']}
             style={styles.bottomGlow}
@@ -1248,40 +1560,35 @@ export function TalkOrb() {
 
         <View style={styles.orbStage} pointerEvents="box-none">
           <View style={styles.orbCenter}>
-            {/* Live transcript sits above the orb, quiet, not quoted */}
+            {/* What you said sits above the orb, quiet, not quoted */}
             <View style={styles.transcriptSlot}>
-              {heard && (phase === 'listening' || phase === 'thinking') ? (
+              {shownHeard ? (
                 <Text style={styles.heard} numberOfLines={5}>
-                  {heard}
+                  {shownHeard}
                 </Text>
               ) : null}
-              {!heard && phase === 'listening' ? (
-                <Text style={styles.statusQuiet}>Listening</Text>
-              ) : null}
-              {phase === 'thinking' && !heard ? (
-                <Text style={styles.statusQuiet}>Thinking</Text>
-              ) : null}
-              {phase === 'idle' && !reply ? (
-                <Text style={styles.statusQuiet}>Tap to talk</Text>
+              {!shownHeard && statusText ? (
+                <Text style={styles.statusQuiet}>{statusText}</Text>
               ) : null}
             </View>
 
             <View style={styles.orbWrap}>
-              <ListeningAura active={orbLive} />
+              <ListeningAura active={auraActive} fast={auraFast} />
               <Pressable
                 onPress={onOrbPress}
                 style={styles.orbHit}
                 accessibilityLabel={
-                  phase === 'listening' ? 'Send what you said' : 'Talk'
+                  engine === 'relay' && phase === 'listening' ? 'Send what you said' : 'Talk'
                 }
               >
-                <AnimatedListeningOrb busy={orbBusy} live={orbLive} />
+                <AnimatedListeningOrb busy={orbBusy} live={orbLive} speaking={orbSpeaking} />
               </Pressable>
             </View>
 
             <View style={styles.replySlot}>
-              {reply && phase === 'reply' ? <TalkReply text={reply} /> : null}
+              {shownReply ? <TalkReply text={shownReply} /> : null}
               {error ? <Text style={styles.error}>{error}</Text> : null}
+              {notice ? <Text style={styles.notice}>{notice}</Text> : null}
             </View>
           </View>
         </View>
@@ -1289,20 +1596,38 @@ export function TalkOrb() {
         <View
           style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom, 16) + 8 }]}
         >
-          <Pressable
-            onPress={onOrbPress}
-            style={[
-              styles.bottomMic,
-              orbLive && { backgroundColor: '#FFFFFF' },
-            ]}
-            accessibilityLabel={phase === 'listening' ? 'Finish speaking' : 'Start talking'}
-          >
-            <Mic
-              size={22}
-              color={orbLive ? '#0A0A0C' : 'rgba(255,255,255,0.92)'}
-              strokeWidth={2.2}
-            />
-          </Pressable>
+          {realtimeLive ? (
+            // On a live call the mic button mutes you; the call listens on its own.
+            <Pressable
+              onPress={() => realtime.setMicMuted(!realtime.micMuted)}
+              style={[styles.bottomMic, !micMuted && { backgroundColor: '#FFFFFF' }]}
+              accessibilityLabel={micMuted ? 'Unmute microphone' : 'Mute microphone'}
+              accessibilityState={{ selected: micMuted }}
+            >
+              {micMuted ? (
+                <MicOff size={22} color="rgba(255,255,255,0.92)" strokeWidth={2.2} />
+              ) : (
+                <Mic size={22} color="#0A0A0C" strokeWidth={2.2} />
+              )}
+            </Pressable>
+          ) : (
+            <Pressable
+              onPress={onOrbPress}
+              style={[
+                styles.bottomMic,
+                orbLive && { backgroundColor: '#FFFFFF' },
+              ]}
+              accessibilityLabel={
+                engine === 'relay' && phase === 'listening' ? 'Finish speaking' : 'Start talking'
+              }
+            >
+              <Mic
+                size={22}
+                color={orbLive ? '#0A0A0C' : 'rgba(255,255,255,0.92)'}
+                strokeWidth={2.2}
+              />
+            </Pressable>
+          )}
           <Pressable
             onPress={close}
             style={styles.bottomClose}
@@ -1617,6 +1942,14 @@ const styles = StyleSheet.create({
     fontSize: 15,
     lineHeight: 21,
     color: 'rgba(246, 199, 122, 0.9)',
+    textAlign: 'center',
+    marginTop: 8,
+  },
+  notice: {
+    fontFamily: fonts.sans,
+    fontSize: 14,
+    lineHeight: 20,
+    color: 'rgba(255,255,255,0.5)',
     textAlign: 'center',
     marginTop: 8,
   },

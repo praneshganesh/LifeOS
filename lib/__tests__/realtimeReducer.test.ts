@@ -54,6 +54,14 @@ describe('user speech', () => {
     assert.equal(s.lastSpeechAt, 5000);
   });
 
+  it('speech_started drops the previous turn’s user text', () => {
+    const s = run([
+      { type: 'conversation.item.input_audio_transcription.completed', transcript: 'First' },
+      speechStarted,
+    ]);
+    assert.equal(s.userText, '');
+  });
+
   it('speech_started stops the assistant audio (barge-in)', () => {
     const s = run([created, audioStarted, delta('Your bill is'), speechStarted]);
     assert.equal(s.audioPlaying, false);
