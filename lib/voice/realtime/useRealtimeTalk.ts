@@ -146,6 +146,7 @@ export function useRealtimeTalk(options: UseRealtimeTalkOptions) {
           return;
         }
         callRef.current = call;
+        emit({ type: 'local.connected' });
         setReady(true);
       } catch (err) {
         if (controller.signal.aborted || endedRef.current) return;
@@ -166,7 +167,8 @@ export function useRealtimeTalk(options: UseRealtimeTalkOptions) {
   useEffect(() => {
     if (!ready || toolBusyRef.current) return;
     const next = state.pendingToolCalls[0];
-    if (!next || !callRef.current) return;
+    const call = callRef.current;
+    if (!next || !call) return;
 
     toolBusyRef.current = true;
     emit({ type: 'local.tool_started', callId: next.callId });
@@ -189,8 +191,12 @@ export function useRealtimeTalk(options: UseRealtimeTalkOptions) {
         }
       }
 
-      const live = callRef.current;
-      if (live && !endedRef.current) {
+      // The call this tool belonged to is gone (Talk was closed, maybe reopened):
+      // its result must not be sent into a different call, and that call's
+      // loop owns the busy flag now.
+      if (callRef.current !== call) return;
+      const live = call;
+      if (!endedRef.current) {
         live.send({
           type: 'conversation.item.create',
           item: {

@@ -307,9 +307,20 @@ export function speakTalkReply(
     }
     if (!isCurrent()) return;
     if (neuralPlayedThisSession) {
-      // Text only: show the reply and carry on listening, rather than switch voices.
+      // Text only: show the reply rather than switch voices. Leave it up long
+      // enough to read before listening resumes (the reply is hidden then).
+      const words = text.trim().split(/\s+/).filter(Boolean).length;
+      const readMs = Math.min(8000, Math.max(1800, words * 320));
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const stop = () => {
+        if (timer) clearTimeout(timer);
+        timer = null;
+        if (activeStop === stop) activeStop = null;
+        cb.onDone();
+      };
+      activeStop = stop;
       cb.onStart();
-      cb.onDone();
+      timer = setTimeout(stop, readMs);
       return;
     }
     await speakWithDevice(text, cb);

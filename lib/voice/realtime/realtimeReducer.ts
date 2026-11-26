@@ -16,6 +16,7 @@ export type RealtimeServerEvent = { type: string; [key: string]: any };
 
 export type LocalEvent =
   | { type: 'local.reset' }
+  | { type: 'local.connected' }
   | { type: 'local.tool_started'; callId: string }
   | { type: 'local.audio_stopped' }
   | { type: 'local.closed' };
@@ -50,6 +51,8 @@ export type RtState = {
   fallbackSeq: number;
   /** Caption words already accounted for by an earlier fallback estimate in this reply. */
   fallbackWordsCounted: number;
+  /** The response in progress has spoken-audio captions (so it is not a text-only or tool-only one). */
+  spokenThisResponse: boolean;
 };
 
 export type RtEvent = RealtimeServerEvent | LocalEvent;
@@ -72,6 +75,7 @@ export function initialRtState(now = 0): RtState {
     fallbackStopInMs: null,
     fallbackSeq: 0,
     fallbackWordsCounted: 0,
+    spokenThisResponse: false,
   };
 }
 
@@ -95,8 +99,14 @@ function audioStopped(state: RtState, now: number): RtState {
     ...state,
     audioPlaying: false,
     fallbackStopInMs: null,
-    // A tool call may still be waiting even though the preamble finished.
-    phase: state.pendingToolCalls.length ? 'thinking' : 'listening',
+    // Only a reply that was being spoken goes back to listening. If the user
+    // is talking over it, or a tool call is waiting or running, that phase stays.
+    phase:
+      state.phase !== 'speaking'
+        ? state.phase
+        : state.pendingToolCalls.length
+          ? 'thinking'
+          : 'listening',
     // The idle clock restarts when the assistant finishes talking, so a long
     // reply doesn't eat into the user's 45 s.
     lastSpeechAt: now,
@@ -122,6 +132,10 @@ export function reduce(state: RtState, evt: RtEvent, now: number): RtState {
 
     case 'local.audio_stopped':
       return audioStopped(state, now);
+
+    case 'local.connected':
+      // Audio and events are flowing. Don't depend on `session.created` reaching the phone.
+      return state.phase === 'connecting' ? { ...state, phase: 'listening', lastSpeechAt: now } : state;
   }
 
   if (state.phase === 'ended') return state;
@@ -162,11 +176,16 @@ export function reduce(state: RtState, evt: RtEvent, now: number): RtState {
     case 'response.created': {
       const text = state.assistantText;
       // A reply can span two responses (a spoken lead-in, then the answer after the tool).
-      return text && !/\s$/.test(text) ? { ...state, assistantText: `${text} ` } : state;
+      const spaced = text && !/\s$/.test(text) ? `${text} ` : text;
+      return spaced === text && !state.spokenThisResponse
+        ? state
+        : { ...state, assistantText: spaced, spokenThisResponse: false };
     }
 
-    case 'response.output_audio_transcript.delta':
-      return appendCaption(state, typeof evt.delta === 'string' ? evt.delta : '');
+    case 'response.output_audio_transcript.delta': {
+      const next = appendCaption(state, typeof evt.delta === 'string' ? evt.delta : '');
+      return next === state || next.spokenThisResponse ? next : { ...next, spokenThisResponse: true };
+    }
 
     case 'response.output_text.delta':
       // Text mode (speak replies off): no audio to wait for.
@@ -209,8 +228,10 @@ export function reduce(state: RtState, evt: RtEvent, now: number): RtState {
         ? { ...state, pendingToolCalls: [...state.pendingToolCalls, ...calls], phase: 'thinking' }
         : state;
 
-      // No playback events ever arrived: show what was said, and guess when it ends.
-      if (!next.audioEventsSeen && !cancelled) {
+      // A spoken reply finished and no playback events ever arrived: show what
+      // was said, and guess when it ends. Text-only and tool-only responses say
+      // nothing about playback events, so they don't count.
+      if (!next.audioEventsSeen && !cancelled && next.spokenThisResponse) {
         const caption = next.assistantText + next.pendingCaption;
         const words = wordCount(caption);
         const remaining = Math.max(0, words - next.fallbackWordsCounted);
@@ -230,6 +251,19 @@ export function reduce(state: RtState, evt: RtEvent, now: number): RtState {
               }
             : {}),
         };
+      }
+      if (next.spokenThisResponse) next = { ...next, spokenThisResponse: false };
+
+      // Nothing is playing and nothing is left to run: a text-only reply
+      // (spoken replies off), or a response that failed or came back empty.
+      // Go back to listening, or the orb spins forever and the idle timeout never starts.
+      if (
+        !cancelled &&
+        next.phase === 'thinking' &&
+        !next.audioPlaying &&
+        !next.pendingToolCalls.length
+      ) {
+        next = { ...next, phase: 'listening', lastSpeechAt: now };
       }
       return next;
     }

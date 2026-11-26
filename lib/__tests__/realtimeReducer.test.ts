@@ -41,6 +41,69 @@ describe('connection', () => {
   it('does not pull a busy phase back to listening on a late session.created', () => {
     assert.equal(run([speechStarted, created]).phase, 'userSpeaking');
   });
+
+  it('local.connected also leaves connecting, in case session.created never reaches the phone', () => {
+    const s = reduce(initialRtState(0), { type: 'local.connected' }, 4000);
+    assert.equal(s.phase, 'listening');
+    assert.equal(s.lastSpeechAt, 4000, 'the idle clock starts when the call is live');
+    assert.equal(run([speechStarted, { type: 'local.connected' }]).phase, 'userSpeaking');
+  });
+});
+
+describe('a reply with nothing to play', () => {
+  const doneNoAudio: RtEvent = { type: 'response.done', response: { status: 'completed', output: [{ type: 'message' }] } };
+
+  it('text mode: goes back to listening at response.done and restarts the idle clock', () => {
+    // Playback events were seen earlier in the call, then spoken replies were turned off.
+    let s = run([created, audioStarted, audioStopped, speechStarted, speechStopped]);
+    assert.equal(s.phase, 'thinking');
+    s = reduce(s, { type: 'response.created' }, 7000);
+    s = reduce(s, { type: 'response.output_text.delta', delta: 'Due Friday.' }, 7100);
+    s = reduce(s, doneNoAudio, 7200);
+    assert.equal(s.phase, 'listening');
+    assert.equal(s.lastSpeechAt, 7200);
+    assert.equal(s.assistantText, 'Due Friday.');
+  });
+
+  it('a failed or empty response does not leave the orb thinking', () => {
+    const s = run([
+      created,
+      audioStarted,
+      audioStopped,
+      speechStarted,
+      speechStopped,
+      { type: 'response.done', response: { status: 'failed', output: [] } },
+    ]);
+    assert.equal(s.phase, 'listening');
+  });
+
+  it('stays thinking while a tool call is waiting, and after a cancelled response', () => {
+    const waiting = run([created, speechStarted, speechStopped, toolDone(), doneNoAudio]);
+    assert.equal(waiting.phase, 'thinking');
+    const cancelled = run([
+      created,
+      speechStarted,
+      speechStopped,
+      { type: 'response.done', response: { status: 'cancelled', output: [] } },
+    ]);
+    assert.equal(cancelled.phase, 'thinking');
+  });
+});
+
+describe('audio stopping outside a spoken reply', () => {
+  it('a barge-in keeps userSpeaking when the cleared event follows speech_started', () => {
+    const s = run([created, audioStarted, delta('Your bill is'), speechStarted, { type: 'output_audio_buffer.cleared' }]);
+    assert.equal(s.phase, 'userSpeaking');
+    assert.equal(s.audioPlaying, false);
+  });
+
+  it('a lead-in finishing while its tool call is running stays thinking', () => {
+    let s = run([created, audioStarted, delta('Let me check.'), toolDone('c1')]);
+    s = reduce(s, { type: 'local.tool_started', callId: 'c1' }, 6000);
+    s = reduce(s, audioStopped, 6500);
+    assert.equal(s.phase, 'thinking');
+    assert.deepEqual(s.pendingToolCalls, []);
+  });
 });
 
 describe('user speech', () => {
@@ -316,7 +379,21 @@ describe('no playback events (spec section 15 fallback)', () => {
     assert.equal(s.fallbackStopInMs, null);
     assert.equal(s.fallbackSeq, 0);
     assert.equal(s.phase, 'thinking');
-    assert.equal(s.audioEventsMissing, true);
+    assert.equal(s.audioEventsMissing, false, 'a response with no speech says nothing about playback events');
+  });
+
+  it('a text-only reply does not look like missing playback events', () => {
+    const s = run([
+      created,
+      speechStarted,
+      speechStopped,
+      { type: 'response.created' },
+      { type: 'response.output_text.delta', delta: 'Due Friday.' },
+      doneSpoken,
+    ]);
+    assert.equal(s.audioEventsMissing, false);
+    assert.equal(s.audioPlaying, false);
+    assert.equal(s.fallbackSeq, 0);
   });
 
   it('does not engage once real playback events have arrived', () => {
