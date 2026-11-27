@@ -60,6 +60,7 @@ import { ChatAgentError, runChatAgent } from '@/lib/chat/agent';
 import { applyChatActions } from '@/lib/chat/applyActions';
 import { composeAppliedReply } from '@/lib/chat/composeReply';
 import {
+  asksToOpen,
   isCloseTalkIntent,
   resolveLocalIntent,
 } from '@/lib/chat/localIntents';
@@ -565,7 +566,7 @@ export function TalkOrb() {
    * those are returned for the caller to do (relay: processUtterance; Realtime:
    * the `saavi` tool).
    */
-  const runTalkTurn = useCallback(
+  const runTalkTurnCore = useCallback(
     async (text: string): Promise<TalkTurnResult> => {
       const newestId = inventoryRef.current[0]?.id ?? null;
 
@@ -874,6 +875,22 @@ export function TalkOrb() {
       householdMembers,
       classPacks,
     ]
+  );
+
+  /**
+   * Only change screens when the user asked to see something. The model
+   * sometimes adds an open action to a plain question, which closed Talk in
+   * the middle of the spoken answer.
+   */
+  const runTalkTurn = useCallback(
+    async (text: string): Promise<TalkTurnResult> => {
+      const turn = await runTalkTurnCore(text);
+      if (!turn.navigate || asksToOpen(text)) return turn;
+      console.log('[Talk] not opening a screen for a question', text);
+      const { navigate: _skip, ...rest } = turn;
+      return { ...rest, resumeMs: rest.resumeMs ?? 1100 };
+    },
+    [runTalkTurnCore]
   );
 
   /** The relay pipeline's turn: tidy up the recognizer, run the turn, show and speak the result. */

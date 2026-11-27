@@ -779,6 +779,17 @@ export function isChangeRequest(utterance: string): boolean {
 }
 
 /**
+ * "Open the swimming class", "show me my reminders", "take me to Salik": the
+ * user wants a screen. Talk only leaves for another screen when they say so;
+ * a question ("by when do I have to take swimming classes?") is answered by
+ * voice and Talk stays open, even if the model also asked to open the record.
+ */
+export function asksToOpen(utterance: string): boolean {
+  const t = normalizeUtterance(utterance);
+  return /\b(open|show|take me|go to|bring up|pull up|display|let me see|navigate)\b/.test(t);
+}
+
+/**
  * Clear UI commands that should not round-trip through the model.
  */
 export function resolveLocalIntent(

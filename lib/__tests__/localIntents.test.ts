@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   agendaQueryScope,
+  asksToOpen,
   hrefForAgendaScope,
   nextMonthDayRange,
   nextWeekDayRange,
@@ -209,5 +210,16 @@ describe('agenda / reminder list intents', () => {
     assert.ok(renew);
     assert.match(renew!.reply, /Renewals/i);
     assert.match(renew!.reply, /Netflix/);
+  });
+});
+
+describe('asksToOpen', () => {
+  it('only treats explicit requests to see something as opening a screen', () => {
+    assert.equal(asksToOpen('Open the swimming class'), true);
+    assert.equal(asksToOpen('show me my reminders'), true);
+    assert.equal(asksToOpen('take me to Salik'), true);
+    assert.equal(asksToOpen('By when do I have to take swimming classes?'), false);
+    assert.equal(asksToOpen("What's overdue?"), false);
+    assert.equal(asksToOpen('How many classes does Ishaan have left?'), false);
   });
 });
