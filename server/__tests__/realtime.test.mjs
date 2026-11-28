@@ -17,6 +17,7 @@ import {
   handleRealtimeCall,
   hangupRealtimeCall,
   realtimeEnabledFor,
+  recordVoiceCall,
   recordVoiceUsage,
   rpcVoiceAllowance,
   safetyIdFor,
@@ -1081,7 +1082,7 @@ const ALLOWANCE = {
 };
 
 function routeDeps(overrides = {}) {
-  const calls = { allowance: 0, create: [], attach: [] };
+  const calls = { allowance: 0, create: [], attach: [], logged: [] };
   const deps = {
     error: () => {},
     rpcVoiceAllowance: async () => {
@@ -1094,6 +1095,9 @@ function routeDeps(overrides = {}) {
     },
     attachSideband: (args) => {
       calls.attach.push(args);
+    },
+    recordVoiceCall: async (row) => {
+      calls.logged.push(row);
     },
     ...overrides,
   };
@@ -1191,6 +1195,11 @@ describe('handleRealtimeCall', () => {
       voiceAllowance: low,
     });
     assert.equal(calls.create.length, 0, 'no OpenAI call is made');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(calls.logged.length, 1);
+    assert.equal(calls.logged[0].end_reason, 'refused_budget');
+    assert.equal(calls.logged[0].call_id, null);
+    assert.equal(calls.logged[0].used_before_micros, 148_001);
 
     const noPlan = { ...ALLOWANCE, limitMicros: 0, usedMicros: 0, remainingMicros: 0, ok: false };
     const none = await route({ REALTIME_ENABLED: '1' }, { sdp: OFFER }, {
@@ -1198,6 +1207,8 @@ describe('handleRealtimeCall', () => {
     });
     assert.equal(none.out.status, 429);
     assert.equal(none.out.body.code, 'voice_not_in_plan');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(none.calls.logged[0].end_reason, 'refused_no_plan');
     assert.equal(none.out.body.fallback, true);
 
     const exact = { ...ALLOWANCE, remainingMicros: 2_000 };
@@ -1240,12 +1251,45 @@ describe('handleRealtimeCall', () => {
     assert.match(create.session.audio.input.transcription.prompt, /Ishaan swimming/);
 
     assert.equal(calls.attach.length, 1);
-    assert.deepEqual(calls.attach[0], {
+    const { onEnd, ...attached } = calls.attach[0];
+    assert.deepEqual(attached, {
       apiKey: 'sk-test',
       callId: 'rtc_route',
       userId: USER,
       budget: { usedMicros: 20_000, limitMicros: 150_000 },
     });
+
+    // When the call ends, one voice_calls row is written.
+    assert.equal(calls.logged.length, 0);
+    onEnd({ callId: 'rtc_route', turns: 6, seconds: 71, micros: 28_000, reason: 'closed' });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(calls.logged.length, 1);
+    const row = calls.logged[0];
+    assert.equal(row.user_id, USER);
+    assert.equal(row.call_id, 'rtc_route');
+    assert.equal(row.plan_id, 'pro');
+    assert.equal(row.seconds, 71);
+    assert.equal(row.responses, 6);
+    assert.equal(row.micros, 28_000);
+    assert.equal(row.used_before_micros, 20_000);
+    assert.equal(row.limit_micros, 150_000);
+    assert.equal(row.end_reason, 'closed');
+    assert.equal(row.unflushed_micros, 0);
+    assert.equal(Date.parse(row.ended_at) - Date.parse(row.started_at), 71_000);
+  });
+
+  it('a failing call log never breaks the route', async () => {
+    const errors = [];
+    const { out, calls } = await route({ REALTIME_ENABLED: '1' }, { sdp: OFFER }, {
+      error: (...a) => errors.push(a),
+      recordVoiceCall: async () => {
+        throw new Error('insert failed');
+      },
+    });
+    assert.equal(out.status, 200);
+    calls.attach[0].onEnd({ turns: 1, seconds: 5, micros: 100, reason: 'closed' });
+    await new Promise((r) => setImmediate(r));
+    assert.ok(errors.some((a) => String(a[0]).includes('voice call log failed')));
   });
 
   describe('session fields OpenAI refuses (spec section 15)', () => {
@@ -1338,5 +1382,43 @@ describe('handleRealtimeCall', () => {
     assert.deepEqual(hungUp, [{ apiKey: 'sk-test', callId: 'rtc_route' }]);
     assert.equal(out.status, 502);
     assert.deepEqual(out.body, { error: 'Could not start voice', fallback: true });
+  });
+});
+
+describe('recordVoiceCall', () => {
+  it('inserts one voice_calls row with the service role', async () => {
+    await withEnv(
+      { SUPABASE_URL: 'https://x.supabase.co', SUPABASE_ANON_KEY: 'anon', SUPABASE_PUBLISHABLE_KEY: undefined },
+      async () => {
+        let seen;
+        await recordVoiceCall(
+          { user_id: USER, end_reason: 'closed' },
+          {
+            env: { SUPABASE_SERVICE_ROLE_KEY: 'a.b.c' },
+            fetchImpl: async (url, init) => {
+              seen = { url, init };
+              return new Response(null, { status: 201 });
+            },
+          }
+        );
+        assert.equal(seen.url, 'https://x.supabase.co/rest/v1/voice_calls');
+        assert.equal(seen.init.method, 'POST');
+        assert.equal(seen.init.headers.Prefer, 'return=minimal');
+        assert.equal(seen.init.headers.Authorization, 'Bearer a.b.c');
+        assert.deepEqual(JSON.parse(seen.init.body), { user_id: USER, end_reason: 'closed' });
+      }
+    );
+  });
+
+  it('throws on an error response', async () => {
+    await withEnv({ SUPABASE_URL: 'https://x.supabase.co', SUPABASE_ANON_KEY: 'anon' }, async () => {
+      await assert.rejects(
+        recordVoiceCall({}, {
+          env: { SUPABASE_SERVICE_ROLE_KEY: 'a.b.c' },
+          fetchImpl: async () => new Response(JSON.stringify({ message: 'nope' }), { status: 400 }),
+        }),
+        /nope/
+      );
+    });
   });
 });

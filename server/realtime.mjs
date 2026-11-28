@@ -353,6 +353,46 @@ export async function recordVoiceUsage(
   }
 }
 
+/**
+ * One row in `public.voice_calls`: a finished call, or a refused attempt.
+ * Service role only. Throws on failure; callers treat it as best effort.
+ */
+export async function recordVoiceCall(row, { fetchImpl = fetch, env = process.env } = {}) {
+  const sb = supabaseConfigured();
+  const serviceRole = String(env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!sb || !serviceRole) throw new Error('Voice call logging is not configured');
+  const res = await fetchImpl(`${sb.url}/rest/v1/voice_calls`, {
+    method: 'POST',
+    headers: { ...serviceRoleHeaders(serviceRole), Prefer: 'return=minimal' },
+    body: JSON.stringify(row),
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    const msg = (data && (data.message || data.error || data.hint)) || `insert ${res.status}`;
+    throw new Error(String(msg));
+  }
+}
+
+/** The `voice_calls` row for a finished call, from the sideband's end summary. */
+export function voiceCallRow({ userId, callId, allowance, summary, endedAt }) {
+  const ended = endedAt instanceof Date ? endedAt : new Date();
+  const seconds = Math.max(0, Number(summary?.seconds) || 0);
+  return {
+    user_id: userId,
+    call_id: callId,
+    plan_id: allowance?.planId ?? null,
+    started_at: new Date(ended.getTime() - seconds * 1000).toISOString(),
+    ended_at: ended.toISOString(),
+    seconds,
+    responses: Math.max(0, Number(summary?.turns) || 0),
+    micros: Math.max(0, Math.round(Number(summary?.micros) || 0)),
+    used_before_micros: allowance?.usedMicros ?? null,
+    limit_micros: allowance?.limitMicros ?? null,
+    end_reason: String(summary?.reason || 'closed'),
+    unflushed_micros: Math.max(0, Math.round(Number(summary?.unflushedMicros) || 0)),
+  };
+}
+
 // ── Sideband: metering + caps ─────────────────────────────────────────────
 
 const BUDGET_GOODBYE =
@@ -791,6 +831,13 @@ export async function handleRealtimeCall({
   const attach = deps.attachSideband || attachSideband;
   const hangupCall = deps.hangupRealtimeCall || hangupRealtimeCall;
   const error = deps.error || console.warn;
+  const recordCall = deps.recordVoiceCall || recordVoiceCall;
+  /** Best effort: a logging failure never affects the call. */
+  const logCall = (row) => {
+    Promise.resolve()
+      .then(() => recordCall(row))
+      .catch((err) => error('[Realtime] voice call log failed', err?.message || err));
+  };
 
   if (!sb || !userId || !accessToken) {
     return { status: 503, body: { error: 'Realtime unavailable', fallback: true } };
@@ -822,6 +869,14 @@ export async function handleRealtimeCall({
     // notice) from a plan with no voice time at all (trial ended), and both
     // from the request rate limiter's own 429, which has no code.
     const noPlan = !(voiceAllowance.limitMicros > 0);
+    logCall({
+      user_id: userId,
+      call_id: null,
+      plan_id: voiceAllowance.planId ?? null,
+      used_before_micros: voiceAllowance.usedMicros ?? null,
+      limit_micros: voiceAllowance.limitMicros ?? null,
+      end_reason: noPlan ? 'refused_no_plan' : 'refused_budget',
+    });
     return {
       status: 429,
       body: {
@@ -888,6 +943,10 @@ export async function handleRealtimeCall({
         limitMicros: voiceAllowance.limitMicros,
       },
       ...(toolsOverSideband ? { sessionUpdateOnOpen: toolsOverSideband } : {}),
+      onEnd: (summary) =>
+        logCall(
+          voiceCallRow({ userId, callId: call.callId, allowance: voiceAllowance, summary })
+        ),
     });
   } catch (err) {
     // The call exists but can't be metered or capped: end it, and let the
