@@ -21,7 +21,7 @@ kill_timeout = "12s"
   CHAT_API_DAILY_MAX = "200"
   OPENAI_REALTIME_MODEL = "gpt-realtime-2.1-mini"
   OPENAI_REALTIME_VOICE = "marin"
-  REALTIME_ENABLED = "0"
+  REALTIME_ENABLED = "1"
 
 [http_service]
   internal_port = 8787
