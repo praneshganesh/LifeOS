@@ -1407,9 +1407,10 @@ export function TalkOrb() {
           ? 'speaking'
           : 'idle';
 
-  // With the voice on, the conversation is heard, not read: no transcript of
-  // what you said and no reply text, just a quiet status line. Text shows only
-  // with spoken replies off, or when a reply couldn't be spoken.
+  // With the voice on, the conversation is heard, not read: no transcript, no
+  // reply text and no status line; the orb shows the state (and VoiceOver reads
+  // the status as the orb's hint). Text shows only with spoken replies off, or
+  // when a reply couldn't be spoken. Errors and notices always show.
   const showWords = !speakReplies;
   let shownHeard = '';
   let statusText = '';
@@ -1523,7 +1524,7 @@ export function TalkOrb() {
                   {shownHeard}
                 </Text>
               ) : null}
-              {!shownHeard && statusText ? (
+              {showWords && !shownHeard && statusText ? (
                 <Text style={styles.statusQuiet}>{statusText}</Text>
               ) : null}
             </View>
@@ -1539,6 +1540,7 @@ export function TalkOrb() {
                       ? 'Stop speaking'
                       : 'Talk'
                 }
+                accessibilityHint={statusText || undefined}
               >
                 <VoiceOrb mode={orbMode} level={voiceLevel} size={ORB_SIZE} />
                 {orbMode === 'idle' ? (
