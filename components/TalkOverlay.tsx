@@ -1407,10 +1407,10 @@ export function TalkOrb() {
           ? 'speaking'
           : 'idle';
 
-  // With the voice on, the conversation is heard, not read: no transcript, no
-  // reply text and no status line; the orb shows the state (and VoiceOver reads
-  // the status as the orb's hint). Text shows only with spoken replies off, or
-  // when a reply couldn't be spoken. Errors and notices always show.
+  // With the voice on, the conversation is heard, not read: no transcript and no
+  // reply text. A small status line under the orb names the state (Connecting…,
+  // Listening, Checking what's due…), which the orb also shows in motion. Text
+  // shows only with spoken replies off, or when a reply couldn't be spoken.
   const showWords = !speakReplies;
   let shownHeard = '';
   let statusText = '';
@@ -1524,9 +1524,7 @@ export function TalkOrb() {
                   {shownHeard}
                 </Text>
               ) : null}
-              {showWords && !shownHeard && statusText ? (
-                <Text style={styles.statusQuiet}>{statusText}</Text>
-              ) : null}
+
             </View>
 
             <View style={styles.orbWrap}>
@@ -1552,6 +1550,10 @@ export function TalkOrb() {
             </View>
 
             <View style={styles.replySlot}>
+              {/* A few quiet words naming the state, so the orb's motion has a meaning. */}
+              {!shownReply && statusText ? (
+                <Text style={styles.statusQuiet}>{statusText}</Text>
+              ) : null}
               {shownReply ? <TalkReply text={shownReply} /> : null}
               {error ? <Text style={styles.error}>{error}</Text> : null}
               {notice ? <Text style={styles.notice}>{notice}</Text> : null}
@@ -1844,10 +1846,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
   },
   statusQuiet: {
-    fontFamily: fonts.sansMedium,
-    fontSize: 17,
-    letterSpacing: -0.2,
-    color: 'rgba(255,255,255,0.45)',
+    fontFamily: fonts.sansSemi,
+    fontSize: 13,
+    letterSpacing: 0.2,
+    color: 'rgba(255,255,255,0.38)',
     textAlign: 'center',
   },
   heard: {

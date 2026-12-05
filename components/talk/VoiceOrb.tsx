@@ -37,14 +37,29 @@ export type OrbMode = 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaki
 const AnimatedPath = Animated.createAnimatedComponent(Path);
 const AnimatedEllipse = Animated.createAnimatedComponent(Ellipse);
 
-/** Per mode: resting ripple, how much the voice adds, swirl speed, brightness. */
-const MODE: Record<OrbMode, { amp: number; gain: number; speed: number; glow: number }> = {
-  idle: { amp: 0.035, gain: 0, speed: 0.35, glow: 0.7 },
-  connecting: { amp: 0.03, gain: 0, speed: 0.9, glow: 0.55 },
-  listening: { amp: 0.045, gain: 0.12, speed: 0.6, glow: 0.9 },
-  thinking: { amp: 0.07, gain: 0, speed: 2.2, glow: 0.85 },
-  speaking: { amp: 0.055, gain: 0.13, speed: 1.0, glow: 1 },
+/**
+ * Per mode: resting ripple, how much the voice adds, swirl speed, brightness,
+ * plus two signals that read without any text:
+ *  - breathe: a slow in-and-out pulse of the whole orb (connecting: "getting ready")
+ *  - comet:   a bright arc racing round the dial (thinking: "working on it")
+ * Listening and speaking stay steady and follow the voice instead.
+ */
+const MODE: Record<
+  OrbMode,
+  { amp: number; gain: number; speed: number; glow: number; breathe: number; comet: number }
+> = {
+  idle: { amp: 0.035, gain: 0, speed: 0.35, glow: 0.7, breathe: 0.015, comet: 0 },
+  connecting: { amp: 0.03, gain: 0, speed: 0.9, glow: 0.55, breathe: 0.06, comet: 0 },
+  listening: { amp: 0.045, gain: 0.12, speed: 0.6, glow: 0.9, breathe: 0, comet: 0 },
+  thinking: { amp: 0.07, gain: 0, speed: 2.2, glow: 0.85, breathe: 0, comet: 1 },
+  speaking: { amp: 0.055, gain: 0.13, speed: 1.0, glow: 1, breathe: 0, comet: 0 },
 };
+
+/** Breaths per second, and the comet's degrees per second (real time, not the mode clock). */
+const BREATHS_PER_SEC = 0.7;
+const COMET_DEG_PER_SEC = 260;
+const COMET_SEGMENTS = 14;
+const COMET_SPAN = Math.PI * 0.45;
 
 const POINTS = 72;
 const CONTOURS = [0.38, 0.55, 0.72, 0.88];
@@ -100,6 +115,29 @@ function ringPaths(size: number) {
   return { ticks, dots };
 }
 
+/** The comet: short arcs along the dial, brightest at the head. */
+function cometArcs(size: number) {
+  const c = size / 2;
+  const r = size * 0.425;
+  const arcs: Array<{ d: string; o: number; w: number }> = [];
+  const step = COMET_SPAN / COMET_SEGMENTS;
+  for (let i = 0; i < COMET_SEGMENTS; i += 1) {
+    const a0 = -Math.PI / 2 + i * step;
+    const a1 = a0 + step * 1.05;
+    const x0 = c + r * Math.cos(a0);
+    const y0 = c + r * Math.sin(a0);
+    const x1 = c + r * Math.cos(a1);
+    const y1 = c + r * Math.sin(a1);
+    const f = (i + 1) / COMET_SEGMENTS;
+    arcs.push({
+      d: `M${x0.toFixed(1)} ${y0.toFixed(1)} A${r} ${r} 0 0 1 ${x1.toFixed(1)} ${y1.toFixed(1)}`,
+      o: f * f,
+      w: 1.5 + f * 2.5,
+    });
+  }
+  return arcs;
+}
+
 /** Globe meridian: an ellipse whose width follows a slow turn. */
 function Meridian({
   index,
@@ -149,6 +187,10 @@ export function VoiceOrb({
   const amp = useSharedValue(MODE[mode].amp);
   const gain = useSharedValue(MODE[mode].gain);
   const glow = useSharedValue(MODE[mode].glow);
+  const breathe = useSharedValue(MODE[mode].breathe);
+  const comet = useSharedValue(MODE[mode].comet);
+  /** Real seconds, for the breath and the comet. */
+  const t = useSharedValue(0);
 
   useEffect(() => {
     const m = MODE[mode];
@@ -157,11 +199,14 @@ export function VoiceOrb({
     amp.value = withTiming(m.amp, cfg);
     gain.value = withTiming(m.gain, cfg);
     glow.value = withTiming(m.glow, cfg);
-  }, [mode, speed, amp, gain, glow]);
+    breathe.value = withTiming(m.breathe, cfg);
+    comet.value = withTiming(m.comet, { duration: 350, easing: Easing.out(Easing.ease) });
+  }, [mode, speed, amp, gain, glow, breathe, comet]);
 
   useFrameCallback((frame) => {
     const dt = (frame.timeSincePreviousFrame ?? 16) / 1000;
     clock.value = (clock.value + dt * speed.value) % 1000;
+    t.value = (t.value + dt) % 3600;
   });
 
   const outline = useAnimatedProps(() => ({
@@ -186,9 +231,19 @@ export function VoiceOrb({
     d: blobPath(c, r * CONTOURS[3]!, clock.value * 0.6, 0.05 + gain.value * level.value, 3.5),
   }));
 
+  // -1..1 breath wave, scaled by how much this mode breathes.
+  const breath = (v: number) => {
+    'worklet';
+    return Math.sin(t.value * Math.PI * 2 * BREATHS_PER_SEC) * v;
+  };
+
   const glowStyle = useAnimatedStyle(() => ({
-    opacity: 0.25 + glow.value * 0.35 + level.value * 0.35,
-    transform: [{ scale: 0.92 + level.value * 0.18 }],
+    opacity: 0.25 + glow.value * 0.35 + level.value * 0.35 + breath(breathe.value) * 2.5,
+    transform: [{ scale: 0.92 + level.value * 0.18 + breath(breathe.value) * 1.4 }],
+  }));
+  const cometStyle = useAnimatedStyle(() => ({
+    opacity: comet.value,
+    transform: [{ rotate: `${(t.value * COMET_DEG_PER_SEC) % 360}deg` }],
   }));
   const ticksStyle = useAnimatedStyle(() => ({
     opacity: 0.25 + glow.value * 0.3 + level.value * 0.45,
@@ -200,10 +255,11 @@ export function VoiceOrb({
   }));
   const coreStyle = useAnimatedStyle(() => ({
     opacity: 0.55 + glow.value * 0.45,
-    transform: [{ scale: 1 + level.value * 0.06 }],
+    transform: [{ scale: 1 + level.value * 0.06 + breath(breathe.value) }],
   }));
 
   const { ticks, dots } = useMemo(() => ringPaths(size), [size]);
+  const arcs = useMemo(() => cometArcs(size), [size]);
   const box = { width: size, height: size };
 
   return (
@@ -248,6 +304,23 @@ export function VoiceOrb({
             </LinearGradient>
           </Defs>
           <Path d={ticks} stroke="url(#tickGrad)" strokeWidth={1.4} strokeLinecap="round" />
+        </Svg>
+      </Animated.View>
+
+      {/* Comet: only while thinking */}
+      <Animated.View style={[StyleSheet.absoluteFill, cometStyle]}>
+        <Svg width={size} height={size}>
+          {arcs.map((a, i) => (
+            <Path
+              key={i}
+              d={a.d}
+              stroke={i > COMET_SEGMENTS * 0.6 ? '#F2E9FF' : '#B98CFF'}
+              strokeOpacity={a.o}
+              strokeWidth={a.w}
+              strokeLinecap="round"
+              fill="none"
+            />
+          ))}
         </Svg>
       </Animated.View>
 
