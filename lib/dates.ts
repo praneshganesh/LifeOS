@@ -1116,6 +1116,20 @@ export function reminderClarifyFromUtterance(
   return undefined;
 }
 
+/** True when a phrase is nothing but days/times ("Friday", "Fri at 6pm", "the 15th"). */
+function isOnlyWhenWords(part: string): boolean {
+  let rest = part.toLowerCase();
+  for (const { re } of WEEKDAY_PATTERNS) rest = rest.replace(new RegExp(re.source, 'gi'), ' ');
+  rest = rest
+    .replace(
+      /\b(every|each|on|at|the|in|this|next|morning|afternoon|evening|night|tonight|noon|midnight|am|pm|a\.m\.|p\.m\.|st|nd|rd|th)\b/g,
+      ' '
+    )
+    .replace(/[\d:.,]/g, ' ')
+    .trim();
+  return rest.length === 0;
+}
+
 /**
  * Two reminders in one sentence.
  * "Pay DEWA on 10 Nov and Salik on 15 Nov" keeps each date.
@@ -1127,11 +1141,16 @@ export function splitDualRemindersFromUtterance(
   from = new Date()
 ): { label: string; remindAt: string; remindTime?: string }[] | undefined {
   if (!text?.trim() || !looksLikeReminder(text)) return undefined;
+  // "every Tuesday and Friday" is one repeating reminder, not two tasks.
+  if (parseRecurringWeekdayReminder(text, from)) return undefined;
   const cleaned = text
     .replace(/^[\s\S]*?\bremind\s+me\s+(?:to\s+)?/i, '')
     .trim();
   const parts = cleaned.split(/\s+\band\s+/i);
   if (parts.length !== 2) return undefined;
+  // "… on Monday and Thursday", "… at 9 and 5": the "and" joins days or times,
+  // not two subjects.
+  if (parts.some(isOnlyWhenWords)) return undefined;
   const sharedAt = remindAtFromUtterance(text, from);
   const sharedTime = remindTimeFromUtterance(text);
   const out: { label: string; remindAt: string; remindTime?: string }[] = [];

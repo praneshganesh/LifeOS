@@ -270,6 +270,17 @@ describe('Ask/Talk reminder parse (clock Wed 4 Nov 2026 Asia/Dubai)', () => {
     assert.equal(saved[1]!.remindAt, '2026-11-15');
   });
 
+  it('keeps "every Tuesday and Friday" as one repeating reminder, not two', () => {
+    for (const u of [
+      'Remind me for PE uniform in the morning every Tuesday and Friday',
+      'Remind me every Tuesday and Friday at 6:30 AM to stretch',
+      'Remind me to take the bins out on Monday and Thursday',
+      'Remind me to take my vitamins at 9 and 9pm',
+    ]) {
+      assert.equal(splitDualRemindersFromUtterance(u, FROM), undefined, u);
+    }
+  });
+
   it('Remind me to pay DEWA and Salik next week — two reminders on the same day', async () => {
     const u = 'Remind me to Pay DEWA and Salik next week';
     const dual = splitDualRemindersFromUtterance(u, FROM);

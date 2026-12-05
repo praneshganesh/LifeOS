@@ -220,8 +220,8 @@ export function buildAttentionItems(
   for (const pack of classPacks) {
     const remaining = remainingCount(pack);
     if (remaining === 0) continue;
-    const status = packStatus(pack);
-    const daysLeft = daysLeftInWindow(pack);
+    const status = packStatus(pack, now);
+    const daysLeft = daysLeftInWindow(pack, now);
     const who = pack.assignedTo ? `${pack.assignedTo} · ` : '';
 
     // 1. Upcoming scheduled class sessions (e.g. today or tomorrow)

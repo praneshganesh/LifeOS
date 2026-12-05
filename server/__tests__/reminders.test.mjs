@@ -45,7 +45,7 @@ describe('chat-api reminder repair', () => {
     const parsed = parseReminderFromUtterance(utterance);
     assert.equal(parsed?.label, "Mira's payment");
     assert.match(parsed?.notes ?? '', /off plan property/i);
-    const next = ensureReminderActions([], utterance, []);
+    const next = ensureReminderActions([], utterance, [], sep);
     assert.equal(next[0]?.type, 'set_reminder');
     assert.equal(next[0]?.label, "Mira's payment");
     assert.equal(next[0]?.remindAt, '2026-11-10');

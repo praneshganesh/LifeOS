@@ -835,11 +835,22 @@ function reminderClarifyFromUtterance(text, from = /* @__PURE__ */ new Date()) {
   }
   return void 0;
 }
+function isOnlyWhenWords(part) {
+  let rest = part.toLowerCase();
+  for (const { re } of WEEKDAY_PATTERNS) rest = rest.replace(new RegExp(re.source, "gi"), " ");
+  rest = rest.replace(
+    /\b(every|each|on|at|the|in|this|next|morning|afternoon|evening|night|tonight|noon|midnight|am|pm|a\.m\.|p\.m\.|st|nd|rd|th)\b/g,
+    " "
+  ).replace(/[\d:.,]/g, " ").trim();
+  return rest.length === 0;
+}
 function splitDualRemindersFromUtterance(text, from = /* @__PURE__ */ new Date()) {
   if (!text?.trim() || !looksLikeReminder(text)) return void 0;
+  if (parseRecurringWeekdayReminder(text, from)) return void 0;
   const cleaned = text.replace(/^[\s\S]*?\bremind\s+me\s+(?:to\s+)?/i, "").trim();
   const parts = cleaned.split(/\s+\band\s+/i);
   if (parts.length !== 2) return void 0;
+  if (parts.some(isOnlyWhenWords)) return void 0;
   const sharedAt = remindAtFromUtterance(text, from);
   const sharedTime = remindTimeFromUtterance(text);
   const out = [];
