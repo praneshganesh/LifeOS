@@ -41,3 +41,7 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# Google Play upload key (service account) — never commit
+google-play-service-account.json
+*service-account*.json
