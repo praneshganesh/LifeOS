@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 import type { Session } from '@supabase/supabase-js';
 import { userHasGoogleIdentity } from '@/lib/auth/apple';
+import { forgetGoogleAccountOnDevice } from '@/lib/auth/googleDevice';
 import { configureRevenueCat } from '@/lib/billing/revenueCat';
 import { ensureCloudSession, pullCloudAfterSignIn } from '@/lib/cloud/sync';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
@@ -70,6 +71,9 @@ export async function connectWithGoogle(opts?: {
     const { GoogleSignin } = await import('@react-native-google-signin/google-signin');
     GoogleSignin.configure({ webClientId });
     await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+    // Show the account picker every time. Otherwise the library silently
+    // reuses the last account, so a wrong pick can't be corrected.
+    await forgetGoogleAccountOnDevice();
     const response = await GoogleSignin.signIn();
     if (response.type === 'cancelled') {
       return { ok: false, cancelled: true, error: 'Cancelled.' };

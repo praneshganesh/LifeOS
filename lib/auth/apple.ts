@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import { forgetGoogleAccountOnDevice } from '@/lib/auth/googleDevice';
 import * as Crypto from 'expo-crypto';
 import type { Session, User } from '@supabase/supabase-js';
 import { fillRandomBytes } from '@/lib/cryptoRandom';
@@ -241,5 +242,6 @@ export async function signOutCloud(): Promise<{ ok: true } | { ok: false; error:
   if (!supabase) return { ok: false, error: 'Cloud is not configured.' };
   const { error } = await supabase.auth.signOut();
   if (error) return { ok: false, error: error.message };
+  await forgetGoogleAccountOnDevice();
   return { ok: true };
 }

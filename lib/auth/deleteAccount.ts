@@ -1,3 +1,4 @@
+import { forgetGoogleAccountOnDevice } from '@/lib/auth/googleDevice';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { reloadAppAfterWipe, wipeLifeOsData } from '@/lib/dataExport';
 import { MEDIA_BUCKET } from '@/lib/media/mediaSync';
@@ -55,6 +56,7 @@ export async function deleteMyAccount(): Promise<
     /* Anonymous RevenueCat users cannot log out. A new id is fine. */
   }
 
+  await forgetGoogleAccountOnDevice();
   await wipeLifeOsData();
   await reloadAppAfterWipe();
   return { ok: true };
