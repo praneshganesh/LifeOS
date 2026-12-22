@@ -11,6 +11,7 @@ import {
   daysUntilRenewal,
   formatAmount,
   iconForSubscriptionCategory,
+  nextRenewsOn,
   type Subscription,
 } from '@/lib/subscriptions';
 import { categorizeLastDone, type LastDoneCategoryId } from '@/lib/lastDoneCategories';
@@ -195,7 +196,7 @@ export function buildAttentionItems(
   }
 
   for (const sub of subscriptions) {
-    const daysLeft = daysUntilRenewal(sub.renewsOn, now);
+    const daysLeft = daysUntilRenewal(nextRenewsOn(sub, now), now);
     if (daysLeft == null || daysLeft > 14) continue;
     const urgency: AttentionUrgency =
       daysLeft < 0 ? 'urgent' : daysLeft <= 3 ? 'urgent' : 'soon';

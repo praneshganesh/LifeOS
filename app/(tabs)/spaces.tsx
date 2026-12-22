@@ -291,9 +291,9 @@ export default function SpacesScreen() {
               { title: 'Household', href: '/family', icon: 'family' as Icon3DName },
               { title: 'Documents', href: '/documents', icon: 'folder' as Icon3DName },
               { title: 'Vehicles', href: '/vehicles', icon: 'car' as Icon3DName },
-              { title: 'Warranties', href: '/warranties', icon: 'shield' as Icon3DName },
-              { title: 'Insurance', href: '/insurance', icon: 'shield' as Icon3DName },
-              { title: 'Purchases', href: '/purchases', icon: 'package' as Icon3DName },
+              { title: 'Warranties', href: '/warranties', icon: 'warranty' as Icon3DName },
+              { title: 'Insurance', href: '/insurance', icon: 'insurance' as Icon3DName },
+              { title: 'Purchases', href: '/purchases', icon: 'purchases' as Icon3DName },
               { title: 'Maintenance', href: '/maintenance', icon: 'tools' as Icon3DName },
               { title: 'Reminders', href: '/last-done', icon: 'bell' as Icon3DName },
             ] as const

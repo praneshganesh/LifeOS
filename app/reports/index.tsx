@@ -22,6 +22,7 @@ import { getRuntimeDefaultCurrency } from '@/lib/currency';
 import {
   daysUntilRenewal,
   formatAmount as formatSubAmount,
+  nextRenewsOn,
   sortByRenewal,
   sumMonthly,
 } from '@/lib/subscriptions';
@@ -54,7 +55,9 @@ export default function ReportsScreen() {
   const monthSpend = sumExpenses(expensesInMonth(expenses, month));
   const currency = expenses[0]?.currency || getRuntimeDefaultCurrency();
   const monthlySubs = sumMonthly(subscriptions);
-  const upcoming = sortByRenewal(subscriptions).slice(0, 5);
+  const upcoming = sortByRenewal(
+    subscriptions.map((s) => ({ ...s, renewsOn: nextRenewsOn(s) }))
+  ).slice(0, 5);
   const warranties = warrantyRecordsFromInventory(items);
   const expiringW = warranties.filter(
     (w) => w.status === 'expiring' || w.status === 'expired'

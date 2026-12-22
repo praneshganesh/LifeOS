@@ -8,7 +8,7 @@ import type { Habit } from '@/lib/habits';
 import { currentStreak, dayKey, loggedOn } from '@/lib/habits';
 import type { ClassPack } from '@/lib/classes';
 import type { Subscription } from '@/lib/subscriptions';
-import { daysUntilRenewal } from '@/lib/subscriptions';
+import { daysUntilRenewal, nextRenewsOn } from '@/lib/subscriptions';
 import type { HouseholdMember } from '@/lib/household';
 import { localDayKey } from '@/lib/dates';
 import { selfMember } from '@/lib/people';
@@ -34,7 +34,7 @@ export function buildAgendaLocalContext(input: {
 
   const renewals = input.subscriptions
     .map((s) => {
-      const days = daysUntilRenewal(s.renewsOn, now);
+      const days = daysUntilRenewal(nextRenewsOn(s, now), now);
       if (days == null || days < 0 || days > 60) return null;
       const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
       return {

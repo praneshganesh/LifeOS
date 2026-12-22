@@ -86,6 +86,11 @@ export default function HabitsScreen() {
           onChange={(key) => setHeatmapRange(key as HabitHeatmapRange)}
         />
       ) : null}
+      {habits.length > 0 ? (
+        <Text variant="caption" style={{ color: colors.mute, marginBottom: 8 }}>
+          Filled squares are days you did it. Tap the tick to check in today.
+        </Text>
+      ) : null}
 
       {habits.length === 0 ? (
         <ModuleSection label="Your rhythms">

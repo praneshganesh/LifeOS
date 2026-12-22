@@ -216,42 +216,45 @@ function HabitYearCalendar({
             </View>
           ))}
 
-          <View style={styles.calFooter}>
-            <Text
-              variant="caption"
-              style={[styles.yearCaption, { color: colors.mute, flex: 1 }]}
-              numberOfLines={1}
-            >
-              {caption}
-            </Text>
-            {showRangeToggle && onRangeChange ? (
-              <Pressable
-                onPress={() =>
-                  onRangeChange(range === 'month' ? 'year' : 'month')
-                }
-                hitSlop={8}
-                style={({ pressed }) => [
-                  styles.rangeBtn,
-                  {
-                    borderColor: colors.lineStrong,
-                    backgroundColor: colors.surfaceSoft,
-                    opacity: pressed ? 0.85 : 1,
-                  },
-                ]}
-                accessibilityRole="button"
-                accessibilityLabel={
-                  range === 'month' ? 'Show year heatmap' : 'Show this month'
-                }
+          {/* The list shows one legend for all cards; only the detail view repeats it. */}
+          {interactive || showRangeToggle ? (
+            <View style={styles.calFooter}>
+              <Text
+                variant="caption"
+                style={[styles.yearCaption, { color: colors.mute, flex: 1 }]}
+                numberOfLines={1}
               >
-                <Text
-                  style={[styles.rangeBtnText, { color: colors.ink }]}
-                  numberOfLines={1}
+                {caption}
+              </Text>
+              {showRangeToggle && onRangeChange ? (
+                <Pressable
+                  onPress={() =>
+                    onRangeChange(range === 'month' ? 'year' : 'month')
+                  }
+                  hitSlop={8}
+                  style={({ pressed }) => [
+                    styles.rangeBtn,
+                    {
+                      borderColor: colors.lineStrong,
+                      backgroundColor: colors.surfaceSoft,
+                      opacity: pressed ? 0.85 : 1,
+                    },
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    range === 'month' ? 'Show year heatmap' : 'Show this month'
+                  }
                 >
-                  {range === 'month' ? 'Year' : 'Month'}
-                </Text>
-              </Pressable>
-            ) : null}
-          </View>
+                  <Text
+                    style={[styles.rangeBtnText, { color: colors.ink }]}
+                    numberOfLines={1}
+                  >
+                    {range === 'month' ? 'Year' : 'Month'}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
         </>
       ) : null}
     </View>

@@ -41,12 +41,15 @@ import {
   ScanLine,
   Search,
   Shield,
+  ShieldCheck,
+  ShoppingBag,
   Smartphone,
   Snowflake,
   Sparkles,
   Trees,
   Tv,
   Users,
+  Umbrella,
   UtensilsCrossed,
   Wallet,
   WashingMachine,
@@ -124,6 +127,9 @@ export const ICON_MAP: Record<string, LucideIcon> = {
   tasks: ListChecks,
   habit: Repeat,
   chart: ChartColumn,
+  warranty: ShieldCheck,
+  insurance: Umbrella,
+  purchases: ShoppingBag,
 };
 
 export type Icon3DName = keyof typeof ICON_MAP;

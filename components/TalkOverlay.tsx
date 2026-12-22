@@ -37,6 +37,7 @@ import { VoiceOrb, type OrbMode } from '@/components/talk/VoiceOrb';
 import { useRealtimeTalk, type ToolResult } from '@/lib/voice/realtime/useRealtimeTalk';
 import { Camera, MessageCircle, Mic, MicOff, Volume2, VolumeX, X } from 'lucide-react-native';
 import { Text } from '@/components/ui/Text';
+import { nextRenewsOn } from '@/lib/subscriptions';
 import { useInventory } from '@/lib/InventoryContext';
 import { useLastDone } from '@/lib/LastDoneContext';
 import { useHousehold } from '@/lib/HouseholdContext';
@@ -205,7 +206,7 @@ export function TalkOrb() {
         amount: s.amount,
         currency: s.currency,
         cycle: s.cycle,
-        renewsOn: s.renewsOn,
+        renewsOn: nextRenewsOn(s),
         category: s.category,
         provider: s.provider,
         personId: s.personId,
@@ -1751,10 +1752,18 @@ function DockBtn({
       accessibilityLabel={label}
     >
       <Icon
-        size={20}
+        size={19}
         color={filled ? colors.accentOn : colors.slate}
         strokeWidth={2.1}
       />
+      {/* Icons alone left new users guessing which one adds, asks or talks. */}
+      <Text
+        style={[styles.dockLabel, { color: filled ? colors.accentOn : colors.slate }]}
+        numberOfLines={1}
+        maxFontSizeMultiplier={1.2}
+      >
+        {label}
+      </Text>
     </Pressable>
   );
 }
@@ -1777,12 +1786,18 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   dockBtn: {
-    width: 44,
-    height: 44,
+    width: 64,
+    height: 50,
     borderRadius: 22,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 2,
+  },
+  dockLabel: {
+    fontFamily: fonts.sansSemi,
+    fontSize: 10.5,
+    letterSpacing: 0.1,
   },
   orbRoot: {
     flex: 1,

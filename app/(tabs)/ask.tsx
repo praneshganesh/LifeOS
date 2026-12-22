@@ -16,6 +16,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArrowUp, Camera, Mic } from 'lucide-react-native';
 import { Screen } from '@/components/ui/Screen';
 import { Text } from '@/components/ui/Text';
+import { nextRenewsOn } from '@/lib/subscriptions';
 import { dueSoonForHome } from '@/lib/attention';
 import { buildAgendaLocalContext } from '@/lib/chat/agendaContext';
 import { useInventory } from '@/lib/InventoryContext';
@@ -184,7 +185,7 @@ export default function ChatScreen() {
         amount: s.amount,
         currency: s.currency,
         cycle: s.cycle,
-        renewsOn: s.renewsOn,
+        renewsOn: nextRenewsOn(s),
         category: s.category,
         provider: s.provider,
         personId: s.personId,

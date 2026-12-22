@@ -109,13 +109,24 @@ export default function ClassesScreen() {
                     todayDone && styles.logRingOn,
                     pressed && { opacity: 0.6 },
                   ]}
+                  accessibilityRole="button"
                   accessibilityLabel={
                     todayDone ? 'Undo today’s session' : 'Log session today'
                   }
                 >
+                  {/* A bare circle didn't say what it did; spell it out. */}
                   {todayDone ? (
-                    <Check size={13} color={colors.forestOn} strokeWidth={3} />
+                    <Check size={12} color={colors.forestOn} strokeWidth={3} />
                   ) : null}
+                  <Text
+                    style={[
+                      styles.logLabel,
+                      { color: todayDone ? colors.forestOn : colors.ink },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {todayDone ? 'Logged' : 'Log today'}
+                  </Text>
                 </Pressable>
               </View>
               <View style={styles.track}>
@@ -152,13 +163,19 @@ function makeStyles(colors: ThemeColors) {
     gap: 12,
   },
   logRing: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
+    flexDirection: 'row',
+    gap: 4,
+    height: 28,
+    paddingHorizontal: 10,
+    borderRadius: 14,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  logLabel: {
+    fontFamily: fonts.sansSemi,
+    fontSize: 12,
   },
   logRingOn: {
     backgroundColor: colors.forest,

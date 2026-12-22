@@ -161,12 +161,70 @@ export function sumYearly(list: Subscription[]): number {
   return list.reduce((n, s) => n + yearlyCost(s), 0);
 }
 
-export function daysUntilRenewal(renewsOn: string, now = new Date()): number | null {
-  const t = Date.parse(renewsOn);
+/**
+ * "YYYY-MM-DD" is a calendar day, so read it as local midnight. Date.parse
+ * treats it as UTC midnight, which lands on the previous day west of UTC.
+ */
+function parseLocalDay(value: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(value.trim());
+  if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const t = Date.parse(value);
   if (Number.isNaN(t)) return null;
+  const d = new Date(t);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+}
+
+export function daysUntilRenewal(renewsOn: string, now = new Date()): number | null {
+  const day = parseLocalDay(renewsOn);
+  if (!day) return null;
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const end = new Date(t).setHours(0, 0, 0, 0);
-  return Math.round((end - start) / (1000 * 60 * 60 * 24));
+  return Math.round((day.getTime() - start) / (1000 * 60 * 60 * 24));
+}
+
+/** `anchor` moved on by `n` cycles, keeping month-end dates (31 Jan → 28 Feb → 31 Mar). */
+function addCycles(anchor: Date, cycle: SubscriptionCycle, n: number): Date {
+  if (cycle === 'weekly') {
+    return new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() + 7 * n);
+  }
+  const months = cycle === 'yearly' ? 12 * n : n;
+  const y = anchor.getFullYear();
+  const mo = anchor.getMonth() + months;
+  const lastDay = new Date(y, mo + 1, 0).getDate();
+  return new Date(y, mo, Math.min(anchor.getDate(), lastDay));
+}
+
+/**
+ * The next renewal on or after today. A stored date that has passed means
+ * the subscription already renewed, so roll it forward by whole cycles
+ * rather than show it as overdue forever.
+ */
+export function nextRenewsOn(
+  sub: Pick<Subscription, 'renewsOn' | 'cycle'>,
+  now = new Date()
+): string {
+  const anchor = parseLocalDay(sub.renewsOn);
+  if (!anchor) return sub.renewsOn;
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (anchor >= today) return localDayKey(anchor);
+  let n = 1;
+  let next = addCycles(anchor, sub.cycle, n);
+  while (next < today && n < 5000) {
+    n += 1;
+    next = addCycles(anchor, sub.cycle, n);
+  }
+  return localDayKey(next);
+}
+
+/** "1 Dec", or "1 Dec 2027" when it isn't this year. */
+export function formatRenewalDay(day: string, now = new Date()): string {
+  const d = parseLocalDay(day);
+  if (!d) return day;
+  const sameYear = d.getFullYear() === now.getFullYear();
+  return d.toLocaleDateString(undefined, {
+    day: 'numeric',
+    month: 'short',
+    ...(sameYear ? {} : { year: 'numeric' }),
+  });
 }
 
 export function sortByRenewal(list: Subscription[]): Subscription[] {

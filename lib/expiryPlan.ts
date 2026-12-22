@@ -1,6 +1,6 @@
 import type { InventoryItem } from '@/lib/InventoryContext';
 import type { LastDoneItem } from '@/lib/lastDone';
-import { formatAmount, type Subscription } from '@/lib/subscriptions';
+import { formatAmount, nextRenewsOn, type Subscription } from '@/lib/subscriptions';
 import { isInsuranceItem } from '@/lib/moduleFilters';
 import {
   isInQuietHours,
@@ -149,7 +149,7 @@ export function planExpiryNotifications(input: ExpiryPlanInput): PlannedExpiryNo
 
   if (prefs.subscriptions) {
     for (const sub of subscriptions) {
-      const day = parseDay(sub.renewsOn);
+      const day = parseDay(nextRenewsOn(sub, now));
       if (!day) continue;
       const price = formatAmount(sub.amount, sub.currency);
       add(

@@ -12,8 +12,9 @@ import { getRuntimeDefaultCurrency } from '@/lib/currency';
 import {
   daysUntilRenewal,
   formatAmount,
+  formatRenewalDay,
+  nextRenewsOn,
   iconForSubscriptionCategory,
-  labelForCycle,
   sumMonthly,
   sumYearly,
 } from '@/lib/subscriptions';
@@ -21,11 +22,18 @@ import { type ThemeColors,  colors, fonts, radius  } from '@/constants/theme';
 
 function renewalMeta(renewsOn: string): string {
   const days = daysUntilRenewal(renewsOn);
-  if (days == null) return renewsOn;
-  if (days < 0) return `Overdue · ${renewsOn}`;
-  if (days === 0) return 'Renews today';
-  if (days <= 14) return `${days}d · ${renewsOn}`;
-  return renewsOn;
+  const day = formatRenewalDay(renewsOn);
+  if (days == null) return day;
+  if (days === 0) return 'Today';
+  if (days === 1) return 'Tomorrow';
+  if (days <= 14) return `In ${days} days`;
+  return day;
+}
+
+function cycleSuffix(cycle: string): string {
+  if (cycle === 'weekly') return 'a week';
+  if (cycle === 'yearly') return 'a year';
+  return 'a month';
 }
 
 export default function SubscriptionsScreen() {
@@ -39,7 +47,9 @@ export default function SubscriptionsScreen() {
   const currency = subscriptions[0]?.currency || getRuntimeDefaultCurrency();
   const upcoming = useMemo(
     () =>
-      [...subscriptions].sort((a, b) => a.renewsOn.localeCompare(b.renewsOn)),
+      subscriptions
+        .map((s) => ({ ...s, renewsOn: nextRenewsOn(s) }))
+        .sort((a, b) => a.renewsOn.localeCompare(b.renewsOn)),
     [subscriptions]
   );
 
@@ -76,20 +86,18 @@ export default function SubscriptionsScreen() {
                   key={s.id}
                   icon={iconForSubscriptionCategory(s.category)}
                   title={s.title}
+                  // Always "amount a cycle", plus the provider when the title doesn't say it.
                   subtitle={[
-                    s.provider || labelForCycle(s.cycle),
-                    formatAmount(s.amount, s.currency),
+                    `${formatAmount(s.amount, s.currency)} ${cycleSuffix(s.cycle)}`,
+                    s.provider &&
+                    !s.title.toLowerCase().includes(s.provider.toLowerCase())
+                      ? s.provider
+                      : '',
                   ]
                     .filter(Boolean)
                     .join(' · ')}
                   meta={renewalMeta(s.renewsOn)}
-                  tone={
-                    days != null && days <= 7
-                      ? colors.amber
-                      : days != null && days < 0
-                        ? colors.coral
-                        : undefined
-                  }
+                  tone={days != null && days <= 7 ? colors.amber : undefined}
                   onPress={() => router.push(`/subscriptions/${s.id}` as Href)}
                   onDelete={() => void deleteWithConfirm(s.title, () => removeSubscription(s.id))}
                   last={i === upcoming.length - 1}
