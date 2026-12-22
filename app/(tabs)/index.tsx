@@ -34,7 +34,7 @@ import { useTalkOverlay } from '@/lib/TalkOverlayContext';
 import { fonts, radius, shadowsFor, spacing } from '@/constants/theme';
 import { useTheme } from '@/lib/ThemeContext';
 import { dayKey } from '@/lib/habits';
-import { remainingCount } from '@/lib/classes';
+import { isPackEnded, remainingCount } from '@/lib/classes';
 import { reminderTodayProgress } from '@/lib/lastDone';
 import { startOfTomorrow, useAttentionDismissals } from '@/lib/attentionDismiss';
 import { localDayKey } from '@/lib/dates';
@@ -110,8 +110,15 @@ export default function HomeDashboard() {
     [lastDoneItems]
   );
 
+  const activeClassCount = useMemo(
+    () => classPacks.filter((p) => !isPackEnded(p)).length,
+    [classPacks]
+  );
   const classesLeft = useMemo(
-    () => classPacks.reduce((n, p) => n + (remainingCount(p) ?? 0), 0),
+    () =>
+      classPacks
+        .filter((p) => !isPackEnded(p))
+        .reduce((n, p) => n + (remainingCount(p) ?? 0), 0),
     [classPacks]
   );
 
@@ -388,7 +395,7 @@ export default function HomeDashboard() {
                   key: 'classes' as const,
                   Icon: CalendarDays,
                   label: 'Classes',
-                  value: classPacks.length ? String(classPacks.length) : '0',
+                  value: String(activeClassCount),
                   hint: !classPacks.length
                     ? 'add a class'
                     : classesLeft

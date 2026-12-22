@@ -41,6 +41,11 @@ export type ClassPack = {
   /** True when scheduleTime was defaulted to 9:00 AM because user did not specify time */
   scheduleTimeInferred?: boolean;
   notes?: string;
+  /**
+   * YYYY-MM-DD the user marked the pack as finished (it ended, sessions
+   * left unused are written off). Finished packs leave Today and Ask.
+   */
+  finishedOn?: string;
   createdAt: string;
   /** Last local mutation, LWW clock for row sync. */
   updatedAt?: string;
@@ -64,7 +69,7 @@ export type NewClassPackInput = {
   id?: string;
 };
 
-export type ClassPackStatus = 'active' | 'ending-soon' | 'expired' | 'complete';
+export type ClassPackStatus = 'active' | 'ending-soon' | 'expired' | 'complete' | 'finished';
 
 const VALID_DAYS = new Set<ScheduleDay>([
   'monday',
@@ -171,6 +176,10 @@ export function mergeClassPackUpdate(
     patch.scheduleTime = trimmed || undefined;
     patch.scheduleTimeInferred = input.scheduleTimeInferred ?? false;
   }
+  // A new end date in the future reopens a finished pack.
+  if (patch.endsOn && existing.finishedOn && patch.endsOn >= localDayKey()) {
+    patch.finishedOn = undefined;
+  }
   let base: ClassPack = { ...existing, ...patch };
   if (input.completed != null && Number.isFinite(Number(input.completed))) {
     base = adjustCompletedCount(base, Number(input.completed));
@@ -186,10 +195,16 @@ export function createClassPack(input: NewClassPackInput): ClassPack {
     input.months && Number.isFinite(input.months) && input.months > 0
       ? Math.round(input.months)
       : 3;
-  const endsOn = (input.endsOn || addCalendarMonths(startsOn, months)).slice(0, 10);
   const n = Math.round(Number(input.total));
   const total = Number.isFinite(n) && n > 0 ? n : 0;
   const scheduleDays = normalizeScheduleDays(input.scheduleDays);
+  // No end date given: fit the sessions to the schedule ("16 classes every
+  // Tuesday" needs 16 weeks), else fall back to the months default.
+  const endsOn = (
+    input.endsOn ||
+    (!input.months ? endsOnForSchedule(startsOn, total, scheduleDays) : undefined) ||
+    addCalendarMonths(startsOn, months)
+  ).slice(0, 10);
   let scheduleTime = input.scheduleTime?.trim() || undefined;
   let scheduleTimeInferred = input.scheduleTimeInferred;
 
@@ -260,6 +275,10 @@ export function normalizeClassPack(raw: unknown): ClassPack | null {
     scheduleTime,
     scheduleTimeInferred,
     notes: typeof o.notes === 'string' ? o.notes : undefined,
+    finishedOn:
+      typeof o.finishedOn === 'string' && o.finishedOn
+        ? o.finishedOn.slice(0, 10)
+        : undefined,
     createdAt:
       typeof o.createdAt === 'string' && o.createdAt
         ? o.createdAt
@@ -297,6 +316,7 @@ export function daysLeftInWindow(pack: ClassPack, now = new Date()): number {
 export function packStatus(pack: ClassPack, now = new Date()): ClassPackStatus {
   const remaining = remainingCount(pack);
   if (remaining === 0) return 'complete';
+  if (pack.finishedOn) return 'finished';
   const left = daysLeftInWindow(pack, now);
   if (left < 0) return 'expired';
   if (left <= 14) return 'ending-soon';
@@ -801,4 +821,52 @@ export function paceHint(pack: ClassPack, now = new Date()): string | undefined 
   if (perWeek <= 1.05)
     return `${remaining} session${remaining === 1 ? '' : 's'} left · about ${Math.ceil(perWeek)} a week`;
   return `${remaining} sessions left · about ${perWeek.toFixed(1)} a week to finish`;
+}
+
+/** Spare weeks on top of the exact schedule, for a missed week or a holiday. */
+const SCHEDULE_SLACK_WEEKS = 2;
+
+/**
+ * End date that fits `total` sessions on a weekly schedule, plus a little
+ * slack. Undefined without a schedule or a session count.
+ */
+export function endsOnForSchedule(
+  startsOn: string,
+  total: number,
+  scheduleDays?: ScheduleDay[]
+): string | undefined {
+  if (!(total > 0) || !scheduleDays?.length) return undefined;
+  const weeks = Math.ceil(total / scheduleDays.length) + SCHEDULE_SLACK_WEEKS;
+  const [y, m, d] = startsOn.slice(0, 10).split('-').map(Number);
+  if (!y || !m || !d) return undefined;
+  return localDayKey(new Date(y, m - 1, d + weeks * 7));
+}
+
+/** Days since the pack's window closed (0 on the end day, negative before). */
+export function daysSinceEnded(pack: ClassPack, now = new Date()): number {
+  return -daysLeftInWindow(pack, now);
+}
+
+/** Mark an ended pack as finished: unused sessions are written off. */
+export function finishPack(today = localDayKey()): Partial<ClassPack> {
+  return { finishedOn: today.slice(0, 10) };
+}
+
+/**
+ * Give the pack more time: four more weeks from today (or from its end date,
+ * if that's later), and reopen it if it was finished.
+ */
+export function extendPack(pack: ClassPack, now = new Date()): Partial<ClassPack> {
+  const [y, m, d] = pack.endsOn.split('-').map(Number);
+  const end = y && m && d ? new Date(y, m - 1, d) : now;
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const from = end > today ? end : today;
+  const next = new Date(from.getFullYear(), from.getMonth(), from.getDate() + 28);
+  return { endsOn: localDayKey(next), finishedOn: undefined };
+}
+
+/** Window closed, marked finished, or every session used. */
+export function isPackEnded(pack: ClassPack, now = new Date()): boolean {
+  const st = packStatus(pack, now);
+  return st === 'expired' || st === 'finished' || st === 'complete';
 }

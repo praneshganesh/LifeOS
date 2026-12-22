@@ -11,6 +11,7 @@ import {
   DetailField,
   DetailHero,
   DetailPrimaryButton,
+  DetailSecondaryButton,
   DetailTrashButton,
   DetailSection,
   DetailStickyActions,
@@ -25,6 +26,8 @@ import { useClasses } from '@/lib/ClassesContext';
 import { useHousehold } from '@/lib/HouseholdContext';
 import {
   daysLeftInWindow,
+  extendPack,
+  finishPack,
   formatPackWindow,
   loggedOn,
   nextScheduledClassOccurrence,
@@ -54,7 +57,7 @@ export default function ClassPackDetailScreen() {
   const router = useRouter();
   const { getById, logClass, removePack, updatePack } = useClasses();
   const { members } = useHousehold();
-  const { showError } = useToast();
+  const { showError, showToast } = useToast();
   const saveFailed = () => showError('Couldn’t save. Try again.');
 
   const packEarly = id && id !== 'new' ? getById(id) : undefined;
@@ -159,11 +162,15 @@ export default function ClassPackDetailScreen() {
     .sort((a, b) => b.doneAt.localeCompare(a.doneAt))
     .slice(0, 12);
 
+  const ended = status === 'expired' || status === 'finished';
+  const endedDay = formatDayShort(pack.endsOn);
   const statusLabel =
     status === 'complete'
       ? 'All sessions used'
-      : status === 'expired'
-        ? 'Window ended'
+      : status === 'finished'
+        ? `Finished · ended ${endedDay}`
+        : status === 'expired'
+          ? `Ended ${endedDay}`
         : status === 'ending-soon'
           ? `Ends in ${daysLeft} days`
           : `${daysLeft} days left`;
@@ -214,6 +221,41 @@ export default function ClassPackDetailScreen() {
       }
     >
       <Stack.Screen options={{ headerShown: false }} />
+
+      {ended ? (
+        <DetailSection label={status === 'finished' ? 'Finished' : 'This pack has ended'}>
+          <Text variant="body" style={{ color: colors.mute, marginBottom: spacing.sm }}>
+            {status === 'finished'
+              ? `You marked this finished${remaining ? ` with ${remaining} session${remaining === 1 ? '' : 's'} unused` : ''}. Extend it if the centre gave you more time.`
+              : `It ended on ${endedDay}${remaining ? ` with ${remaining} of ${pack.total} sessions unused` : ''}. If the centre extended it, add more time. If not, mark it finished and it leaves Today.`}
+          </Text>
+          <View style={{ gap: spacing.sm }}>
+            <DetailSecondaryButton
+              label="Extend by 4 weeks"
+              accent={colors.accent}
+              onPress={() => {
+                const patch = extendPack(pack);
+                void updatePack(pack.id, patch)
+                  .then(() =>
+                    showToast(`Extended to ${formatDayShort(patch.endsOn!)}. Change it under Ends.`)
+                  )
+                  .catch(saveFailed);
+              }}
+            />
+            {status === 'expired' ? (
+              <DetailSecondaryButton
+                label="Mark as finished"
+                accent={colors.mute}
+                onPress={() =>
+                  void updatePack(pack.id, finishPack(localDayKey()))
+                    .then(() => showToast('Marked as finished'))
+                    .catch(saveFailed)
+                }
+              />
+            ) : null}
+          </View>
+        </DetailSection>
+      ) : null}
 
       <DetailFacts>
         <DetailFact
@@ -280,7 +322,13 @@ export default function ClassPackDetailScreen() {
           <DatePillRow
             label="Ends"
             value={pack.endsOn}
-            onChange={(endsOn) => void updatePack(pack.id, { endsOn }).catch(saveFailed)}
+            onChange={(endsOn) =>
+              void updatePack(pack.id, {
+                endsOn,
+                // A future end date reopens a finished pack.
+                ...(endsOn >= localDayKey() ? { finishedOn: undefined } : {}),
+              }).catch(saveFailed)
+            }
             last
           />
         </FormGroup>
@@ -383,5 +431,17 @@ function makeStyles(colors: ThemeColors) {
       marginTop: spacing.md,
       marginBottom: spacing.sm,
     },
+  });
+}
+
+/** "8 Dec", or "8 Dec 2025" outside this year. */
+function formatDayShort(day: string): string {
+  const [y, m, d] = day.slice(0, 10).split('-').map(Number);
+  if (!y || !m || !d) return day;
+  const date = new Date(y, m - 1, d);
+  return date.toLocaleDateString(undefined, {
+    day: 'numeric',
+    month: 'short',
+    ...(y === new Date().getFullYear() ? {} : { year: 'numeric' }),
   });
 }

@@ -5,7 +5,7 @@ import { useRouter, type Href } from 'expo-router';
 import { Check } from 'lucide-react-native';
 import { ModuleScreen, ModuleSection } from '@/components/ui/ModuleScreen';
 import { AddButton } from '@/components/ui/AddButton';
-import { StatStrip } from '@/components/ui/ListKit';
+import { ListCard, ListRow, StatStrip } from '@/components/ui/ListKit';
 import { SwipeActions } from '@/components/ui/SwipeActions';
 import { Text } from '@/components/ui/Text';
 import { useClasses } from '@/lib/ClassesContext';
@@ -14,6 +14,7 @@ import { useHousehold } from '@/lib/HouseholdContext';
 import { displayNameFor } from '@/lib/people';
 import {
   formatPackWindow,
+  isPackEnded,
   loggedOn,
   packStatus,
   remainingCount,
@@ -31,17 +32,20 @@ export default function ClassesScreen() {
   const { members } = useHousehold();
   const today = localDayKey();
 
-  const left = packs.reduce((n, p) => n + (remainingCount(p) ?? 0), 0);
-  const ending = packs.filter((p) => packStatus(p) === 'ending-soon').length;
+  const current = useMemo(() => packs.filter((p) => !isPackEnded(p)), [packs]);
+  const endedPacks = useMemo(
+    () =>
+      packs
+        .filter((p) => isPackEnded(p))
+        .sort((a, b) => b.endsOn.localeCompare(a.endsOn)),
+    [packs]
+  );
+  const left = current.reduce((n, p) => n + (remainingCount(p) ?? 0), 0);
+  const ending = current.filter((p) => packStatus(p) === 'ending-soon').length;
 
   const sorted = useMemo(
-    () =>
-      [...packs].sort((a, b) => {
-        const ra = (remainingCount(a) ?? 1) > 0 ? 0 : 1;
-        const rb = (remainingCount(b) ?? 1) > 0 ? 0 : 1;
-        return ra - rb || a.title.localeCompare(b.title);
-      }),
-    [packs]
+    () => [...current].sort((a, b) => a.title.localeCompare(b.title)),
+    [current]
   );
 
   return (
@@ -54,7 +58,7 @@ export default function ClassesScreen() {
     >
       <StatStrip
         items={[
-          { label: 'Classes', value: String(packs.length) },
+          { label: 'Classes', value: String(current.length) },
           { label: 'Sessions left', value: String(left) },
           { label: 'Ending soon', value: String(ending) },
         ]}
@@ -142,6 +146,38 @@ export default function ClassesScreen() {
           );
         })
       )}
+
+      {endedPacks.length ? (
+        <ModuleSection label="Ended" count={endedPacks.length}>
+          <ListCard>
+            {endedPacks.map((pack, i) => {
+              const st = packStatus(pack);
+              const remaining = remainingCount(pack);
+              const unused =
+                remaining && pack.total ? ` · ${remaining} of ${pack.total} unused` : '';
+              return (
+                <ListRow
+                  key={pack.id}
+                  icon="today"
+                  title={pack.title}
+                  subtitle={
+                    st === 'complete'
+                      ? 'All sessions used'
+                      : st === 'finished'
+                        ? `Finished${unused}`
+                        : `Ended, extend or finish${unused}`
+                  }
+                  onPress={() => router.push(`/classes/${pack.id}` as Href)}
+                  onDelete={() =>
+                    void deleteWithConfirm(pack.title, () => removePack(pack.id))
+                  }
+                  last={i === endedPacks.length - 1}
+                />
+              );
+            })}
+          </ListCard>
+        </ModuleSection>
+      ) : null}
     </ModuleScreen>
   );
 }

@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  createClassPack as createPackForEnd,
+  endsOnForSchedule,
+  extendPack,
+  finishPack,
+  isPackEnded,
+  packStatus as statusOf,
+} from '../classes';
+import { dueSoonForHome as dueSoon } from '../attention';
+import {
   classCompletedCountFromUtterance,
   classDeadlineFromUtterance,
   classPackFromUtterance,
@@ -282,5 +291,56 @@ describe('class packs', () => {
 describe('addCalendarMonths', () => {
   it('adds three months from mid-month', () => {
     assert.equal(addCalendarMonths('2026-08-15', 3), '2026-11-15');
+  });
+});
+
+
+describe('ended class packs', () => {
+  const now = new Date(2026, 11, 22, 12, 0);
+
+  it('fits the end date to the schedule when none is given', () => {
+    assert.equal(endsOnForSchedule('2026-12-01', 16, ['tuesday']), '2027-04-06');
+    const pack = createPackForEnd({
+      title: 'Swimming',
+      total: 16,
+      scheduleDays: ['tuesday'],
+      startsOn: '2026-12-01',
+    });
+    assert.equal(pack.endsOn, '2027-04-06');
+    const twice = createPackForEnd({
+      title: 'Tennis',
+      total: 12,
+      scheduleDays: ['monday', 'thursday'],
+      startsOn: '2026-12-01',
+    });
+    assert.equal(twice.endsOn, '2027-01-26');
+    const spoken = createPackForEnd({ title: 'Piano', total: 24, months: 3, startsOn: '2026-12-01', scheduleDays: ['friday'] });
+    assert.equal(spoken.endsOn, '2027-03-01');
+  });
+
+  it('shows an ended pack as a calm notice for a week, then drops it', () => {
+    const pack = createPackForEnd({ title: 'Swimming', total: 12, startsOn: '2026-09-01', endsOn: '2026-12-18' });
+    const notice = dueSoon([], [], [], [pack], 3, now);
+    assert.equal(notice.length, 1);
+    assert.equal(notice[0].title, 'Swimming ended');
+    assert.equal(notice[0].urgency, 'soon');
+    assert.equal(notice[0].daysLeft, undefined);
+    assert.match(notice[0].subtitle, /12 of 12 sessions unused/);
+    const later = new Date(2026, 11, 26, 12, 0);
+    assert.equal(dueSoon([], [], [], [pack], 3, later).length, 0);
+  });
+
+  it('finishing leaves Today and Ask; extending reopens', () => {
+    const pack = createPackForEnd({ title: 'Swimming', total: 12, startsOn: '2026-09-01', endsOn: '2026-12-18' });
+    assert.equal(statusOf(pack, now), 'expired');
+    const finished = { ...pack, ...finishPack('2026-12-22') };
+    assert.equal(statusOf(finished, now), 'finished');
+    assert.equal(isPackEnded(finished, now), true);
+    assert.equal(dueSoon([], [], [], [finished], 3, now).length, 0);
+    const extended = { ...finished, ...extendPack(finished, now) };
+    assert.equal(extended.endsOn, '2027-01-19');
+    assert.equal(extended.finishedOn, undefined);
+    assert.notEqual(statusOf(extended, now), 'finished');
+    assert.equal(isPackEnded(extended, now), false);
   });
 });

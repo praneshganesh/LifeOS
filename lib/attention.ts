@@ -21,6 +21,7 @@ import {
   loggedOn,
   nextScheduledClassOccurrence,
   packStatus,
+  daysSinceEnded,
   remainingCount,
   classLabel,
 } from '@/lib/classes';
@@ -117,6 +118,9 @@ function docExpiryStatus(item: InventoryItem): {
  * Build home “Due soon” from on-device inventory, Last Done, and subscriptions.
  * No mock rows.
  */
+/** How long an ended class pack keeps showing on Today and Ask. */
+const ENDED_NOTICE_DAYS = 7;
+
 /** The newest log falls on `dayKey` (local YYYY-MM-DD). */
 function loggedOnDay(activity: LastDoneItem, dayKey: string): boolean {
   const last = activity.logs?.[0]?.doneAt;
@@ -239,7 +243,7 @@ export function buildAttentionItems(
     const who = pack.assignedTo ? `${pack.assignedTo} · ` : '';
 
     // 1. Upcoming scheduled class sessions (e.g. today or tomorrow)
-    if (status !== 'expired' && pack.scheduleDays?.length) {
+    if (status !== 'expired' && status !== 'finished' && pack.scheduleDays?.length) {
       const occ = nextScheduledClassOccurrence(pack, now);
       if (occ) {
         const todayStr = localDayKey(now);
@@ -264,17 +268,22 @@ export function buildAttentionItems(
 
     // 2. Class window expiration or ending-soon notices
     if (status === 'active') continue;
+    if (status === 'finished' || status === 'complete') continue;
     if (status === 'expired') {
+      // Nothing is owed, so it's a notice, not "overdue": show it for a week
+      // after the end date with a nudge to extend or finish, then let it go.
+      if (daysSinceEnded(pack, now) > ENDED_NOTICE_DAYS) continue;
       out.push({
         id: `cls-${pack.id}`,
-        title: remaining == null
-          ? `${pack.title} ended`
-          : `${pack.title} ended with ${remaining} session${remaining === 1 ? '' : 's'} left`,
-        subtitle: who + (remaining == null ? 'window ended' : `${remaining} of ${pack.total} unused`),
-        urgency: 'urgent',
+        title: `${pack.title} ended`,
+        subtitle:
+          who +
+          (remaining == null
+            ? 'Extend it or mark it finished'
+            : `${remaining} of ${pack.total} sessions unused · Extend or finish`),
+        urgency: 'soon',
         category: 'Classes',
         icon: 'today',
-        daysLeft,
         href: `/classes/${pack.id}`,
       });
       continue;

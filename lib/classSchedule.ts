@@ -66,7 +66,8 @@ export function calculateUpcomingClassTriggers(
 ): ClassNotificationTrigger[] {
   const remaining = remainingCount(pack);
   if (remaining === 0) return [];
-  if (packStatus(pack, now) === 'expired') return [];
+  const status = packStatus(pack, now);
+  if (status === 'expired' || status === 'finished') return [];
   if (!pack.scheduleDays || !pack.scheduleDays.length) return [];
 
   const dayIndexMap: Record<ScheduleDay, number> = {
