@@ -117,6 +117,15 @@ function docExpiryStatus(item: InventoryItem): {
  * Build home “Due soon” from on-device inventory, Last Done, and subscriptions.
  * No mock rows.
  */
+/** The newest log falls on `dayKey` (local YYYY-MM-DD). */
+function loggedOnDay(activity: LastDoneItem, dayKey: string): boolean {
+  const last = activity.logs?.[0]?.doneAt;
+  if (!last) return false;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(last)) return last === dayKey;
+  const t = Date.parse(last);
+  return !Number.isNaN(t) && localDayKey(new Date(t)) === dayKey;
+}
+
 export function buildAttentionItems(
   inventory: InventoryItem[],
   lastDone: LastDoneItem[] = [],
@@ -168,8 +177,12 @@ export function buildAttentionItems(
     }
   }
 
+  const todayKey = localDayKey(now);
   for (const activity of lastDone) {
     if (!activity.remindAt || (activity.onceDone && !activity.remindInterval)) continue;
+    // Done today: Today lists it under "Done today", so nothing else should
+    // still call it due or overdue (Ask, Talk, Tasks count).
+    if (loggedOnDay(activity, todayKey)) continue;
     const daysLeft = daysUntil(activity.remindAt, now);
     if (daysLeft > 14) continue;
     const urgency: AttentionUrgency =

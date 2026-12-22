@@ -168,7 +168,21 @@ function applyLog(existing: LastDoneItem | null, input: LogDoneInput): LastDoneI
     }
 
     if (existing.remindInterval) {
-      const rolled = resolveRemindAt(doneDate, {
+      // Weekday series: done today means today's slot is handled, even if it
+      // was marked before the reminder time. Look from the end of the day.
+      const rollFrom =
+        existing.remindInterval.unit === 'weekdays'
+          ? new Date(
+              doneDate.getFullYear(),
+              doneDate.getMonth(),
+              doneDate.getDate(),
+              23,
+              59,
+              59,
+              999
+            )
+          : doneDate;
+      const rolled = resolveRemindAt(rollFrom, {
         remindInterval: existing.remindInterval,
       });
       return appendLog(existing, {

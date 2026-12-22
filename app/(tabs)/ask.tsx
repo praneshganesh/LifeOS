@@ -18,6 +18,7 @@ import { Screen } from '@/components/ui/Screen';
 import { Text } from '@/components/ui/Text';
 import { nextRenewsOn } from '@/lib/subscriptions';
 import { dueSoonForHome } from '@/lib/attention';
+import { useAttentionDismissals } from '@/lib/attentionDismiss';
 import { buildAgendaLocalContext } from '@/lib/chat/agendaContext';
 import { useInventory } from '@/lib/InventoryContext';
 import { useLastDone } from '@/lib/LastDoneContext';
@@ -263,9 +264,18 @@ export default function ChatScreen() {
     [lastDoneItems, items]
   );
 
+  const { isDismissed, reload: reloadDismissed } = useAttentionDismissals();
+  useFocusEffect(
+    useCallback(() => {
+      void reloadDismissed();
+    }, [reloadDismissed])
+  );
+  // Same rules as Today: skip anything dismissed ("not today" / snoozed).
   const topAttention = useMemo(() => {
-    return dueSoonForHome(items, lastDoneItems, subscriptions, classPacks);
-  }, [items, lastDoneItems, subscriptions, classPacks]);
+    return dueSoonForHome(items, lastDoneItems, subscriptions, classPacks, 12)
+      .filter((a) => !isDismissed(a.id))
+      .slice(0, 3);
+  }, [items, lastDoneItems, subscriptions, classPacks, isDismissed]);
 
   async function ask(q: string) {
     const question = q.trim();
