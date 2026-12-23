@@ -197,13 +197,17 @@ export default function ClassPackDetailScreen() {
       bottomExtra={DETAIL_STICKY_PAD}
       right={<DetailTrashButton onPress={() => void onRemove()} />}
       footer={
-        <DetailStickyActions>
-          <DetailPrimaryButton
-            label={todayDone ? 'Undo today’s session' : 'Log session'}
-            onPress={() => void logClass(pack.id, today).catch(saveFailed)}
-            accent={colors.accent}
-          />
-        </DetailStickyActions>
+        // An ended or finished pack has nothing to log; keep the button only
+        // to undo a session already logged today.
+        ended && !todayDone ? undefined : (
+          <DetailStickyActions>
+            <DetailPrimaryButton
+              label={todayDone ? 'Undo today’s session' : 'Log session'}
+              onPress={() => void logClass(pack.id, today).catch(saveFailed)}
+              accent={colors.accent}
+            />
+          </DetailStickyActions>
+        )
       }
       hero={
         <DetailHero
